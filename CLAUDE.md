@@ -1,4 +1,4 @@
-# CLAUDE.md — Miras-AI (Automated Legacy Land Record Recovery & Verification System)
+ # Miras-AI (Automated Legacy Land Record Recovery & Verification System)
 
 ## 1. Project Overview & Domain Context
 **Miras-AI** is a full-stack, human-in-the-loop **Legacy Land Record Recovery & Structuring Platform** built for Pakistan's revenue offices (*Katcheries*, Service Delivery Centers, and Arazi Record Centers). 
