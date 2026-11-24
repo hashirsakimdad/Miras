@@ -42,7 +42,7 @@ Completed work is logged in [`AGENT_WORKLOG.md`](./AGENT_WORKLOG.md).
 | Agent | Status | Current Task | Files Being Touched | Last Updated |
 | :--- | :--- | :--- | :--- | :--- |
 | Orchestrator Agent | IDLE | Setup done; waiting for the next task | — | 2026-11-24 |
-| Data & Vision Cleanup Agent | IDLE | — (next: Week 1–2 cleanup engine) | — | 2026-11-24 |
+| Data & Vision Cleanup Agent | IDLE | Week 1–2 core done; pending: full 15,000-tile run, validation on real aged Urdu pages | — | 2026-11-24 |
 | Inpainting Model Agent | IDLE | — | — | 2026-11-24 |
 | Backend & OCR Agent | IDLE | — | — | 2026-11-24 |
 | Legal Auditor Agent | IDLE | — | — | 2026-11-24 |

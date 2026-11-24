@@ -21,7 +21,7 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 | Agent | Tasks Done | Last Activity |
 | :--- | :-: | :--- |
 | Orchestrator Agent | 2 | 2026-11-24 |
-| Data & Vision Cleanup Agent | 0 | — |
+| Data & Vision Cleanup Agent | 1 | 2026-11-24 |
 | Inpainting Model Agent | 0 | — |
 | Backend & OCR Agent | 0 | — |
 | Legal Auditor Agent | 0 | — |
@@ -31,6 +31,17 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 ---
 
 ## Log
+
+### 2026-11-24 — Data & Vision Cleanup Agent — Week 1–2 cleanup engine & synthetic dataset generator
+- **Status:** Done (core); real-page validation pending
+- **Summary:** Built Stage 1 cleanup (4-point dewarp, LAB-CLAHE on L channel, Sauvola `window=25, k=0.2, R=128`), the morphological damage-mask extractor with 35% large-tear lockout helpers, the 256×256 / stride-192 tile slicer + stitcher, and the synthetic degradation generator. The generator renders real Urdu Nastaʿlīq land-record text (names, Jamabandi terms, Urdu numerals, share fractions) via raqm shaping, adds Jamabandi grid rules, aged paper, ink fading/blur, bleed-through and tea stains (not masked), then carves Perlin-noise holes, torn borders and ink blots (masked, `1 = damaged`). The damage detector first used the Sauvola binary and scored only 0.13 IoU (large holes shattered into speckle, bold ligatures flagged); switched to global paper-relative darkness + 90th-percentile stroke width, tuned by grid search to ~0.84 IoU / 0.99 recall.
+- **Files:** `ml_pipeline/vision_cleanup/preprocess.py`, `ml_pipeline/vision_cleanup/damage_mask.py`, `ml_pipeline/dataset_gen/patch_slicer.py`, `ml_pipeline/dataset_gen/synthesize_degradation.py`, `ml_pipeline/dataset_gen/preview_samples.py`, `ml_pipeline/tests/*` (added); `pyproject.toml`, `ml_pipeline/requirements.txt` (added)
+- **Tests / Verification:** `python -m pytest` → 25 passed; `ruff check ml_pipeline` clean. 200-sample run via `python -m ml_pipeline.dataset_gen.synthesize_degradation --num-samples 200 --out-dir data/sample` (~20 s on 4 workers); visual contact sheet via `preview_samples` shows mean mask IoU 0.87.
+- **Follow-ups:**
+  - Run the full 15,000-tile generation (`--num-samples 15000 --out-dir data/processed`).
+  - Download CLE / `Ali000007/Urdu-Ocr-Dataset` (printed) and NUST-UHWR / UNHD (handwritten) and pass via `--clean-dir`; only the Windows `UrdType.ttf` font is used now — add Jameel Noori Nastaleeq / Noto Nastaliq Urdu to `ml_pipeline/assets/fonts/`.
+  - Validate Sauvola + damage mask on real aged pages (Rekhta Makhtootat, Fard photos). Bright-backed holes are not detected yet (`extra_mask` hook exists).
+  - Inpainting Model Agent can start: dataset layout is `data/processed/{degraded,mask,clean}/NNNNNN.png`, mask saved 0/255.
 
 ### 2026-11-24 — Orchestrator Agent — Rename master context to CLAUDE.md
 - **Status:** Done
