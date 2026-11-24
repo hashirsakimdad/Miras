@@ -1,412 +1,441 @@
 """Synthetic degradation generator for PConv U-Net training data.
 
-Produces paired ``(Degraded_Tile, Damage_Mask, Clean_Ground_Truth)`` triplets (256x256):
+Produces ``(Degraded_Tile, Damage_Mask, Clean_Ground_Truth)`` triplets of size 256x256:
 
-* ``clean``    - ``uint8`` HxW, ``0`` = ink, ``255`` = paper (binarized ground truth).
-* ``mask``     - ``uint8`` HxW, ``1`` = damaged / hole, ``0`` = intact (project-wide polarity).
-* ``degraded`` - ``uint8`` HxWx3 BGR photo-like tile.
+* ``clean/``    binary ground truth, ``uint8`` (0 ink / 255 paper)
+* ``degraded/`` aged colour photo of the same tile (BGR ``uint8``)
+* ``mask/``     damage mask saved as 0 / 255 (load and divide by 255 -> 1 = damaged)
 
-Degradations split into two groups on purpose:
+Clean text is rendered from Urdu Nastaʿlīq fonts (raqm shaping) or cropped from real clean
+line images via ``--clean-dir`` (CLE / Hugging Face Urdu OCR datasets).
 
-* **Non-destructive** (outside the mask): aged paper, faded iron-gall ink, localized blur,
-  tea/water stains, sensor noise, JPEG artifacts. Ink stays visible, so the pixel lock keeps it.
-* **Destructive** (inside the mask): Perlin-noise holes, jagged torn edges (``cv2.fillPoly``),
-  opaque ink blots. Strokes there are gone and must be reconstructed.
-
-Clean text comes from ``--clean-dir`` (e.g. CLE / Ali000007 / NUST-UHWR page images) when given,
-otherwise from a procedural cursive-stroke renderer so the script runs with no datasets.
-Paper comes from ``--paper-dir`` when given, otherwise from a procedural aged-paper texture.
+Only destructive damage (holes, torn borders, opaque ink blots) enters the mask. Stains,
+ink fading and bleed-through leave strokes recoverable and are handled by Stage 1 cleanup.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
-import sys
-from dataclasses import dataclass
+import json
+import os
+from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass
+from functools import lru_cache, partial
 from pathlib import Path
 
 import cv2
 import numpy as np
-
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from ml_pipeline.vision_cleanup.damage_mask import (  # noqa: E402
-    MASK_MARGIN_PX,
-    MAX_MASK_RATIO,
-    largest_damage_ratio,
-    mask_ratio,
-)
+from PIL import Image, ImageDraw, ImageFont
 
 TILE_SIZE = 256
-MAX_DAMAGE_RATIO = 0.25
-MIN_DAMAGE_RATIO = 0.02
-MIN_INK_RATIO = 0.02
-MIN_INK_ALPHA = 0.4
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+
+URDU_WORDS = [
+    "محمد", "احمد", "علی", "حسین", "اسلم", "اکرم", "غلام", "رسول", "نواز", "بشیر",
+    "نذیر", "رشید", "خان", "بی بی", "فاطمہ", "زینب", "عبداللہ", "شریف", "یوسف", "حنیف",
+    "ولد", "بنت", "زوجہ", "قوم", "ساکن", "موضع", "خسرہ", "کھیوٹ", "کھتونی", "انتقال",
+    "وراثت", "حصہ", "کنال", "مرلہ", "سرسائی", "جمع بندی", "مالک", "مزارع", "رقبہ", "نمبر",
+    "بقدر", "تحصیل", "ضلع", "پٹواری", "حلقہ", "جٹ", "آرائیں", "راجپوت", "اعوان", "گجر",
+]
+URDU_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+SHARE_FRACTIONS = ["1/2", "1/3", "1/4", "1/6", "1/8", "3/8", "2/3", "3/4", "5/12"]
+
+FONT_NAME_HINTS = ("nastaliq", "nastaleeq", "nastalique", "urdtype", "urdu")
+FONT_DIRS = [
+    Path(__file__).resolve().parents[1] / "assets" / "fonts",
+    Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts",
+    Path.home() / "AppData/Local/Microsoft/Windows/Fonts",
+    Path("/usr/share/fonts"),
+    Path("/usr/local/share/fonts"),
+    Path.home() / ".fonts",
+    Path("/Library/Fonts"),
+]
 
 
 @dataclass(frozen=True)
-class Sample:
+class SynthConfig:
+    out_dir: Path
+    seed: int = 1234
+    tile_size: int = TILE_SIZE
+    min_mask_ratio: float = 0.02
+    max_mask_ratio: float = 0.30
+    font_paths: tuple[str, ...] = ()
+    clean_paths: tuple[str, ...] = ()
+    texture_paths: tuple[str, ...] = ()
+    font_size_range: tuple[int, int] = (22, 36)
+
+
+@dataclass(frozen=True)
+class Triplet:
     degraded: np.ndarray
     mask: np.ndarray
     clean: np.ndarray
 
 
-# --------------------------------------------------------------------------- noise
+# ---------------------------------------------------------------------------
+# Noise
+# ---------------------------------------------------------------------------
 
 
-def _fade(t: np.ndarray) -> np.ndarray:
-    return t * t * t * (t * (t * 6 - 15) + 10)
-
-
-def perlin_noise(shape: tuple[int, int], scale: float, rng: np.random.Generator) -> np.ndarray:
-    """Single-octave 2D Perlin gradient noise, roughly in ``[-1, 1]``."""
+def perlin_noise(shape: tuple[int, int], res: tuple[int, int], rng: np.random.Generator) -> np.ndarray:
+    """Classic 2D gradient (Perlin) noise, roughly in [-0.7, 0.7]."""
     h, w = shape
-    grid_h, grid_w = int(np.ceil(h / scale)) + 2, int(np.ceil(w / scale)) + 2
-    angles = rng.uniform(0.0, 2.0 * np.pi, (grid_h, grid_w))
-    grad_y, grad_x = np.sin(angles), np.cos(angles)
+    ry, rx = res
+    ys = np.linspace(0, ry, h, endpoint=False)
+    xs = np.linspace(0, rx, w, endpoint=False)
+    y0 = ys.astype(int)[:, None]
+    x0 = xs.astype(int)[None, :]
+    fy = (ys - ys.astype(int))[:, None]
+    fx = (xs - xs.astype(int))[None, :]
 
-    ys, xs = np.arange(h) / scale, np.arange(w) / scale
-    y0, x0 = ys.astype(int)[:, None], xs.astype(int)[None, :]
-    fy, fx = (ys - np.floor(ys))[:, None], (xs - np.floor(xs))[None, :]
+    angles = rng.uniform(0, 2 * np.pi, (ry + 1, rx + 1))
+    grad_y, grad_x = np.sin(angles), np.cos(angles)
 
     def corner(dy: int, dx: int) -> np.ndarray:
         return grad_y[y0 + dy, x0 + dx] * (fy - dy) + grad_x[y0 + dy, x0 + dx] * (fx - dx)
 
-    u, v = _fade(fx), _fade(fy)
-    top = corner(0, 0) + u * (corner(0, 1) - corner(0, 0))
-    bottom = corner(1, 0) + u * (corner(1, 1) - corner(1, 0))
-    return np.sqrt(2.0) * (top + v * (bottom - top))
+    def fade(t: np.ndarray) -> np.ndarray:
+        return t * t * t * (t * (t * 6 - 15) + 10)
+
+    u, v = fade(fx), fade(fy)
+    top = corner(0, 0) * (1 - u) + corner(0, 1) * u
+    bottom = corner(1, 0) * (1 - u) + corner(1, 1) * u
+    return top * (1 - v) + bottom * v
 
 
 def fractal_noise(
-    shape: tuple[int, int], scale: float, rng: np.random.Generator, octaves: int = 4, persistence: float = 0.5
+    shape: tuple[int, int], base_res: int, octaves: int, rng: np.random.Generator
 ) -> np.ndarray:
-    """Multi-octave Perlin noise normalized to ``[0, 1]``."""
-    total = np.zeros(shape, dtype=np.float64)
-    amplitude = 1.0
+    noise = np.zeros(shape, dtype=np.float64)
+    amplitude, total = 1.0, 0.0
     for octave in range(octaves):
-        total += amplitude * perlin_noise(shape, max(1.0, scale / 2**octave), rng)
-        amplitude *= persistence
-    low, high = total.min(), total.max()
-    return (total - low) / (high - low) if high > low else np.zeros(shape)
+        res = base_res * 2**octave
+        noise += amplitude * perlin_noise(shape, (res, res), rng)
+        total += amplitude
+        amplitude *= 0.5
+    return noise / total
 
 
-# --------------------------------------------------------------------------- sources
+# ---------------------------------------------------------------------------
+# Clean ground truth
+# ---------------------------------------------------------------------------
 
 
-def list_images(directory: Path | None) -> list[Path]:
-    if directory is None:
-        return []
-    return sorted(p for p in directory.rglob("*") if p.suffix.lower() in IMAGE_EXTS)
+def discover_urdu_fonts(extra: Sequence[str] = ()) -> list[str]:
+    fonts = [str(Path(p)) for p in extra if Path(p).is_file()]
+    env_font = os.environ.get("MIRAS_URDU_FONT")
+    if env_font and Path(env_font).is_file():
+        fonts.append(env_font)
+    for directory in FONT_DIRS:
+        if not directory.is_dir():
+            continue
+        for path in directory.rglob("*"):
+            if path.suffix.lower() in {".ttf", ".otf"} and any(h in path.name.lower() for h in FONT_NAME_HINTS):
+                fonts.append(str(path))
+    return sorted(set(fonts))
 
 
-def binarize_clean(gray: np.ndarray) -> np.ndarray:
-    """Otsu-binarize a clean text image to 0 ink / 255 paper."""
-    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return binary
+@lru_cache(maxsize=64)
+def _load_font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(path, size, layout_engine=ImageFont.Layout.RAQM)
 
 
-def random_crop(image: np.ndarray, size: int, rng: np.random.Generator, pad_value: int = 255) -> np.ndarray:
-    h, w = image.shape[:2]
-    if h < size or w < size:
-        pad = ((0, max(0, size - h)), (0, max(0, size - w))) + ((0, 0),) * (image.ndim - 2)
-        image = np.pad(image, pad, mode="constant", constant_values=pad_value)
-        h, w = image.shape[:2]
-    y = int(rng.integers(0, h - size + 1))
-    x = int(rng.integers(0, w - size + 1))
-    return image[y : y + size, x : x + size].copy()
+def random_token(rng: np.random.Generator) -> str:
+    roll = rng.random()
+    if roll < 0.7:
+        return str(rng.choice(URDU_WORDS))
+    if roll < 0.85:
+        return str(rng.choice(SHARE_FRACTIONS)).translate(URDU_DIGITS)
+    return str(int(rng.integers(1, 2500))).translate(URDU_DIGITS)
 
 
-def clean_tile_from_page(
-    page_gray: np.ndarray, size: int, rng: np.random.Generator, attempts: int = 10
-) -> np.ndarray:
-    """Random binarized crop of a clean page, preferring crops that actually contain text."""
-    binary = binarize_clean(page_gray)
-    best = random_crop(binary, size, rng)
-    for _ in range(attempts):
-        if (best == 0).mean() >= MIN_INK_RATIO:
+def _text_width(text: str, font: ImageFont.FreeTypeFont) -> int:
+    left, _, right, _ = font.getbbox(text, direction="rtl", language="ur")
+    return right - left
+
+
+def random_line(rng: np.random.Generator, font: ImageFont.FreeTypeFont, max_width: int) -> str:
+    words: list[str] = []
+    for _ in range(12):
+        candidate = " ".join([*words, random_token(rng)])
+        if _text_width(candidate, font) > max_width:
             break
-        best = random_crop(binary, size, rng)
+        words = candidate.split(" ")
+    return " ".join(words) or random_token(rng)
+
+
+def render_text_tile(rng: np.random.Generator, font_paths: Sequence[str], size: int = TILE_SIZE,
+                     font_size_range: tuple[int, int] = (22, 36)) -> np.ndarray:
+    """Anti-aliased grayscale Urdu tile (0 ink / 255 paper) with optional Jamabandi rules."""
+    canvas = Image.new("L", (size, size), 255)
+    draw = ImageDraw.Draw(canvas)
+    font = _load_font(str(rng.choice(list(font_paths))), int(rng.integers(*font_size_range)))
+    margin = int(rng.integers(6, 18))
+    line_height = int(font.size * rng.uniform(1.5, 2.0))
+
+    y = int(rng.integers(-font.size // 2, margin + 1))
+    while y < size:
+        line = random_line(rng, font, size - 2 * margin)
+        draw.text((size - margin, y), line, font=font, fill=int(rng.integers(0, 40)),
+                  anchor="ra", direction="rtl", language="ur")
+        y += line_height
+
+    if rng.random() < 0.5:
+        rule_width = int(rng.integers(1, 3))
+        for x in rng.integers(20, size - 20, size=int(rng.integers(1, 3))):
+            draw.line([(int(x), 0), (int(x), size)], fill=20, width=rule_width)
+        if rng.random() < 0.6:
+            for row in range(line_height, size, line_height):
+                draw.line([(0, row - font.size // 4), (size, row - font.size // 4)], fill=20, width=rule_width)
+    return np.asarray(canvas, dtype=np.uint8)
+
+
+def crop_clean_image(rng: np.random.Generator, clean_paths: Sequence[str], size: int = TILE_SIZE) -> np.ndarray:
+    """Random tile from a real clean Urdu page/line image, padded with paper white."""
+    image = cv2.imread(str(rng.choice(list(clean_paths))), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        return np.full((size, size), 255, dtype=np.uint8)
+    h, w = image.shape
+    y = int(rng.integers(0, max(1, h - size + 1)))
+    x = int(rng.integers(0, max(1, w - size + 1)))
+    crop = image[y : y + size, x : x + size]
+    tile = np.full((size, size), 255, dtype=np.uint8)
+    oy, ox = (size - crop.shape[0]) // 2, (size - crop.shape[1]) // 2
+    tile[oy : oy + crop.shape[0], ox : ox + crop.shape[1]] = crop
+    return tile
+
+
+def binarize_ground_truth(gray: np.ndarray) -> np.ndarray:
+    return np.where(gray < 128, 0, 255).astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------
+# Aged paper and recoverable degradations
+# ---------------------------------------------------------------------------
+
+
+def aged_paper(rng: np.random.Generator, size: int, texture_paths: Sequence[str] = ()) -> np.ndarray:
+    if texture_paths:
+        texture = cv2.imread(str(rng.choice(list(texture_paths))), cv2.IMREAD_COLOR)
+        if texture is not None and min(texture.shape[:2]) >= size:
+            y = int(rng.integers(0, texture.shape[0] - size + 1))
+            x = int(rng.integers(0, texture.shape[1] - size + 1))
+            return texture[y : y + size, x : x + size].astype(np.float64)
+
+    base = np.array([rng.uniform(140, 200), rng.uniform(180, 225), rng.uniform(205, 245)])
+    blotch = fractal_noise((size, size), int(rng.integers(2, 5)), 4, rng)
+    grain = rng.normal(0, rng.uniform(2, 6), (size, size))
+    shade = 1.0 + 0.12 * blotch + grain / 255.0
+    return np.clip(base[None, None, :] * shade[..., None], 0, 255)
+
+
+def soft_region(rng: np.random.Generator, size: int, coverage: float) -> np.ndarray:
+    """Smooth [0, 1] map that is high over roughly ``coverage`` of the tile."""
+    noise = fractal_noise((size, size), int(rng.integers(1, 4)), 3, rng)
+    threshold = np.quantile(noise, 1 - coverage)
+    return np.clip((noise - threshold) / 0.15, 0, 1)
+
+
+def ink_alpha(clean_gray: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Ink opacity with localized fading (iron-gall loss) and blur."""
+    alpha = (255.0 - clean_gray.astype(np.float64)) / 255.0
+    fade_region = soft_region(rng, clean_gray.shape[0], rng.uniform(0.1, 0.5))
+    alpha *= 1.0 - rng.uniform(0.3, 0.75) * fade_region
+    blur_sigma = rng.uniform(0.6, 1.6)
+    blurred = cv2.GaussianBlur(alpha, (0, 0), blur_sigma)
+    blur_region = soft_region(rng, clean_gray.shape[0], rng.uniform(0.1, 0.4))
+    return alpha * (1 - blur_region) + blurred * blur_region
+
+
+def apply_stains(page: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    size = page.shape[0]
+    for _ in range(int(rng.integers(0, 4))):
+        stain_color = np.array([rng.uniform(40, 90), rng.uniform(80, 130), rng.uniform(120, 170)])
+        region = soft_region(rng, size, rng.uniform(0.05, 0.35))
+        ring = np.clip(cv2.Laplacian(region, cv2.CV_64F, ksize=5) * -0.5, 0, 1)
+        strength = rng.uniform(0.15, 0.45)
+        stained = cv2.addWeighted(page, 1 - strength, np.broadcast_to(stain_color, page.shape).astype(np.float64),
+                                  strength, 0)
+        weight = np.clip(region + ring, 0, 1)[..., None]
+        page = page * (1 - weight) + stained * weight
+    return page
+
+
+def composite_ink(paper: np.ndarray, alpha: np.ndarray, ink_color: np.ndarray) -> np.ndarray:
+    return paper * (1 - alpha[..., None]) + ink_color[None, None, :] * alpha[..., None]
+
+
+# ---------------------------------------------------------------------------
+# Destructive damage (goes into the mask)
+# ---------------------------------------------------------------------------
+
+
+def organic_hole(rng: np.random.Generator, size: int) -> np.ndarray:
+    cy, cx = rng.uniform(0, size, 2)
+    radius = rng.uniform(size * 0.05, size * 0.22)
+    yy, xx = np.mgrid[0:size, 0:size]
+    dist = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2) / radius
+    field = (1 - dist) + 0.8 * fractal_noise((size, size), int(rng.integers(3, 7)), 3, rng)
+    return (field > 0.35).astype(np.uint8)
+
+
+def torn_border(rng: np.random.Generator, size: int) -> np.ndarray:
+    steps = 32
+    depth = rng.uniform(size * 0.05, size * 0.25) + np.cumsum(rng.normal(0, size * 0.015, steps + 1))
+    depth = np.clip(depth, 2, size * 0.4)
+    along = np.linspace(0, size, steps + 1)
+    jagged = np.stack([along, depth], axis=1)
+    polygon = np.vstack([[[0, 0]], jagged, [[size, 0]]]).astype(np.int32)
+
+    mask = np.zeros((size, size), dtype=np.uint8)
+    cv2.fillPoly(mask, [polygon], 1)
+    return np.rot90(mask, int(rng.integers(0, 4))).copy()
+
+
+def ink_blot(rng: np.random.Generator, size: int) -> np.ndarray:
+    blot = organic_hole(rng, size)
+    scale = rng.uniform(0.3, 0.7)
+    small = cv2.resize(blot, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+    mask = np.zeros((size, size), dtype=np.uint8)
+    y, x = (int(rng.integers(0, max(1, size - s + 1))) for s in small.shape)
+    h, w = min(small.shape[0], size - y), min(small.shape[1], size - x)
+    mask[y : y + h, x : x + w] = small[:h, :w]
+    return mask
+
+
+def random_damage_mask(rng: np.random.Generator, size: int, min_ratio: float, max_ratio: float) -> np.ndarray:
+    best = np.zeros((size, size), dtype=np.uint8)
+    for _ in range(20):
+        mask = np.zeros((size, size), dtype=np.uint8)
+        for _ in range(int(rng.integers(1, 4))):
+            kind = rng.choice(["hole", "tear", "blot"], p=[0.5, 0.25, 0.25])
+            maker = {"hole": organic_hole, "tear": torn_border, "blot": ink_blot}[str(kind)]
+            mask |= maker(rng, size)
+        ratio = mask.mean()
+        if min_ratio <= ratio <= max_ratio:
+            return mask
+        if ratio <= max_ratio and ratio > best.mean():
+            best = mask
     return best
 
 
-def _bezier(points: np.ndarray, steps: int = 24) -> np.ndarray:
-    t = np.linspace(0.0, 1.0, steps)[:, None]
-    p0, p1, p2, p3 = points
-    curve = (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t**2 * p2 + t**3 * p3
-    return np.round(curve).astype(np.int32)
+def fill_damage(page: np.ndarray, mask: np.ndarray, ink_color: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    size = page.shape[0]
+    backdrop = rng.uniform(10, 70) + rng.normal(0, 6, (size, size, 3))
+    if rng.random() < 0.35:
+        backdrop = ink_color[None, None, :] + rng.normal(0, 4, (size, size, 3))
+    edge = cv2.GaussianBlur(mask.astype(np.float64), (0, 0), 0.8)[..., None]
+    hard = mask[..., None].astype(np.float64)
+    weight = np.maximum(hard, edge)
+    return page * (1 - weight) + backdrop * weight
 
 
-def procedural_text_tile(size: int, rng: np.random.Generator) -> np.ndarray:
-    """Nastaʿlīq-like cursive strokes with nuqtas and optional table rules (0 ink / 255 paper)."""
-    tile = np.full((size, size), 255, dtype=np.uint8)
-    line_gap = int(rng.integers(30, 46))
-    stroke = int(rng.integers(2, 5))
-    baseline = int(rng.integers(18, 30))
-    while baseline < size + line_gap:
-        x = size - int(rng.integers(0, 12))  # right-to-left writing
-        while x > 0:
-            width = int(rng.integers(12, 40))
-            dip = float(rng.uniform(-6, 10))  # Nastaʿlīq ligatures slope down-left
-            pts = np.array(
-                [
-                    [x, baseline - rng.uniform(0, 14)],
-                    [x - width * 0.33, baseline + rng.uniform(-12, 6)],
-                    [x - width * 0.66, baseline + rng.uniform(-6, 10)],
-                    [x - width, baseline + dip],
-                ]
-            )
-            cv2.polylines(tile, [_bezier(pts)], False, 0, stroke, cv2.LINE_AA)
-            for _ in range(int(rng.integers(0, 4))):  # nuqtas above / below the stroke
-                dx = int(x - rng.uniform(0, width))
-                dy = int(baseline + rng.choice([-1, 1]) * rng.uniform(8, 16))
-                cv2.circle(tile, (dx, dy), int(rng.integers(1, 3)) + stroke // 2, 0, -1, cv2.LINE_AA)
-            x -= width + int(rng.integers(4, 16))
-        baseline += line_gap
-
-    if rng.random() < 0.5:  # Jamabandi table rules
-        for _ in range(int(rng.integers(1, 3))):
-            pos = int(rng.integers(0, size))
-            if rng.random() < 0.5:
-                cv2.line(tile, (0, pos), (size - 1, pos), 0, max(1, stroke - 1))
-            else:
-                cv2.line(tile, (pos, 0), (pos, size - 1), 0, max(1, stroke - 1))
-    return binarize_clean(tile)
+# ---------------------------------------------------------------------------
+# Triplet assembly
+# ---------------------------------------------------------------------------
 
 
-def procedural_paper(size: int, rng: np.random.Generator) -> np.ndarray:
-    """Yellowed, mottled paper texture as float32 BGR in ``[0, 255]``."""
-    base = np.array([rng.uniform(140, 200), rng.uniform(185, 225), rng.uniform(205, 240)])
-    mottle = fractal_noise((size, size), rng.uniform(40, 120), rng, octaves=5) - 0.5
-    grain = rng.normal(0.0, 4.0, (size, size))
-    shade = mottle * rng.uniform(20, 45) + grain
-    paper = base[None, None, :] + shade[..., None] * np.array([1.0, 0.9, 0.8])
-    return np.clip(paper, 0, 255).astype(np.float32)
+def make_triplet(rng: np.random.Generator, config: SynthConfig) -> Triplet:
+    size = config.tile_size
+    if config.clean_paths and (not config.font_paths or rng.random() < 0.5):
+        clean_gray = crop_clean_image(rng, config.clean_paths, size)
+    else:
+        clean_gray = render_text_tile(rng, config.font_paths, size, config.font_size_range)
+    clean = binarize_ground_truth(clean_gray)
+
+    ink_color = rng.choice([
+        np.array([45.0, 55.0, 75.0]),
+        np.array([70.0, 40.0, 30.0]),
+        np.array([30.0, 30.0, 35.0]),
+    ]) + rng.normal(0, 6, 3)
+
+    page = aged_paper(rng, size, config.texture_paths)
+    if rng.random() < 0.4:
+        ghost = np.fliplr(render_text_tile(rng, config.font_paths, size, config.font_size_range)) if config.font_paths \
+            else np.fliplr(clean_gray)
+        ghost_alpha = cv2.GaussianBlur((255.0 - ghost) / 255.0, (0, 0), 1.5) * rng.uniform(0.08, 0.22)
+        page = composite_ink(page, ghost_alpha, ink_color)
+
+    page = composite_ink(page, ink_alpha(clean_gray, rng), ink_color)
+    page = apply_stains(page, rng)
+
+    mask = random_damage_mask(rng, size, config.min_mask_ratio, config.max_mask_ratio)
+    page = fill_damage(page, mask, ink_color, rng)
+
+    page += rng.normal(0, rng.uniform(1, 5), page.shape)
+    degraded = np.clip(page, 0, 255).astype(np.uint8)
+    if rng.random() < 0.5:
+        quality = int(rng.integers(45, 90))
+        _, encoded = cv2.imencode(".jpg", degraded, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        degraded = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+    return Triplet(degraded=degraded, mask=mask.astype(np.uint8), clean=clean)
 
 
-def paper_from_texture(texture: np.ndarray, size: int, rng: np.random.Generator) -> np.ndarray:
-    bgr = texture if texture.ndim == 3 else cv2.cvtColor(texture, cv2.COLOR_GRAY2BGR)
-    return random_crop(bgr[..., :3], size, rng).astype(np.float32)
+def generate_and_save(index: int, config: SynthConfig) -> float:
+    rng = np.random.default_rng([config.seed, index])
+    triplet = make_triplet(rng, config)
+    name = f"{index:06d}.png"
+    cv2.imwrite(str(config.out_dir / "degraded" / name), triplet.degraded)
+    cv2.imwrite(str(config.out_dir / "mask" / name), triplet.mask * 255)
+    cv2.imwrite(str(config.out_dir / "clean" / name), triplet.clean)
+    return float(triplet.mask.mean())
 
 
-# --------------------------------------------------------------------------- degradations
-
-
-def render_faded_ink(clean: np.ndarray, paper: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Composite clean ink onto paper with iron-gall fading and localized Gaussian blur."""
-    size = clean.shape[0]
-    ink = (clean == 0).astype(np.float32)
-    if rng.random() < 0.3:  # ink bleed into paper fibres
-        ink = cv2.dilate(ink, np.ones((2, 2), np.uint8))
-
-    fade_map = fractal_noise(clean.shape, rng.uniform(40, 110), rng).astype(np.float32)
-    strength = rng.uniform(0.0, 1.0 - MIN_INK_ALPHA)
-    alpha_field = 1.0 - strength * fade_map
-
-    sharp = cv2.GaussianBlur(ink, (0, 0), rng.uniform(0.4, 0.8))
-    blurry = cv2.GaussianBlur(ink, (0, 0), rng.uniform(1.0, 1.8))
-    ink_soft = sharp * (1 - fade_map) + blurry * fade_map  # faded regions are also blurrier
-    alpha = np.clip(ink_soft * alpha_field, 0.0, 1.0)[..., None]
-
-    ink_color = np.array([rng.uniform(15, 55), rng.uniform(20, 55), rng.uniform(25, 75)], dtype=np.float32)
-    canvas = np.broadcast_to(ink_color, (size, size, 3))
-    return paper * (1 - alpha) + canvas * alpha
-
-
-def add_stains(image: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Translucent tea/water stains with darker tide-line rims (ink remains legible)."""
-    out = image.astype(np.float32)
-    for _ in range(int(rng.integers(0, 3))):
-        field = fractal_noise(image.shape[:2], rng.uniform(50, 140), rng)
-        blob = (field > rng.uniform(0.55, 0.75)).astype(np.float32)
-        if not blob.any():
-            continue
-        edge = cv2.morphologyEx(blob, cv2.MORPH_GRADIENT, np.ones((5, 5), np.uint8))
-        soft = cv2.GaussianBlur(blob * 0.6 + edge * 0.4, (0, 0), 3.0)[..., None]
-        stain_color = np.array([rng.uniform(40, 90), rng.uniform(80, 130), rng.uniform(120, 170)], np.float32)
-        tinted = cv2.addWeighted(out, 0.55, np.broadcast_to(stain_color, out.shape).astype(np.float32), 0.45, 0)
-        opacity = rng.uniform(0.3, 0.8)
-        out = out * (1 - soft * opacity) + tinted * soft * opacity
-    return out
-
-
-def _backing_color(rng: np.random.Generator) -> np.ndarray:
-    """Colour seen through a hole: dark shadow, bright table / next page, or wood."""
-    choice = rng.integers(0, 3)
-    if choice == 0:
-        return rng.uniform(5, 50, 3).astype(np.float32)
-    if choice == 1:
-        return rng.uniform(215, 255, 3).astype(np.float32)
-    return np.array([rng.uniform(30, 70), rng.uniform(60, 100), rng.uniform(90, 140)], np.float32)
-
-
-def noise_hole(size: int, area: float, rng: np.random.Generator) -> np.ndarray:
-    """Organic insect/burn hole: one connected Perlin blob of roughly ``area`` fraction."""
-    field = fractal_noise((size, size), rng.uniform(30, 80), rng)
-    cy, cx = rng.uniform(0.15, 0.85, 2) * size
-    yy, xx = np.mgrid[0:size, 0:size]
-    radial = 1.0 - np.hypot(yy - cy, xx - cx) / size
-    score = 0.6 * field + 0.4 * radial
-    region = (score >= np.quantile(score, 1.0 - area)).astype(np.uint8)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(region, connectivity=8)
-    if count <= 1:
-        return region
-    largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    return (labels == largest).astype(np.uint8)
-
-
-def edge_tear(size: int, area: float, rng: np.random.Generator) -> np.ndarray:
-    """Jagged tear carved in from one tile edge via ``cv2.fillPoly``."""
-    region = np.zeros((size, size), dtype=np.uint8)
-    mean_depth = area * size
-    n = int(rng.integers(12, 30))
-    along = np.linspace(0, size - 1, n)
-    jitter = perlin_noise((1, n), max(2.0, n / 4), rng).ravel()
-    depth = np.clip(mean_depth * (1.0 + 0.8 * jitter), 1, size * 0.6)
-
-    edge = int(rng.integers(0, 4))
-    if edge == 0:  # top
-        pts = [(a, d) for a, d in zip(along, depth)] + [(size - 1, 0), (0, 0)]
-    elif edge == 1:  # bottom
-        pts = [(a, size - 1 - d) for a, d in zip(along, depth)] + [(size - 1, size - 1), (0, size - 1)]
-    elif edge == 2:  # left
-        pts = [(d, a) for a, d in zip(along, depth)] + [(0, size - 1), (0, 0)]
-    else:  # right
-        pts = [(size - 1 - d, a) for a, d in zip(along, depth)] + [(size - 1, size - 1), (size - 1, 0)]
-    cv2.fillPoly(region, [np.round(pts).astype(np.int32)], 1)
-    return region
-
-
-def ink_blot(size: int, area: float, rng: np.random.Generator) -> np.ndarray:
-    """Opaque ink blot: a lumpy ellipse."""
-    region = np.zeros((size, size), dtype=np.uint8)
-    radius = np.sqrt(area * size * size / np.pi)
-    center = tuple(int(v) for v in rng.uniform(0.15, 0.85, 2) * size)
-    axes = (max(2, int(radius * rng.uniform(0.7, 1.3))), max(2, int(radius * rng.uniform(0.7, 1.3))))
-    cv2.ellipse(region, center, axes, float(rng.uniform(0, 180)), 0, 360, 1, -1)
-    lumps = fractal_noise((size, size), rng.uniform(8, 20), rng) > 0.5
-    grown = cv2.dilate(region, np.ones((7, 7), np.uint8)).astype(bool) & lumps
-    return (region.astype(bool) | grown).astype(np.uint8)
-
-
-def carve_damage(
-    image: np.ndarray, rng: np.random.Generator, max_damage_ratio: float = MAX_DAMAGE_RATIO
-) -> tuple[np.ndarray, np.ndarray]:
-    """Destroy regions of ``image`` and return ``(damaged_image, mask)`` with mask ``1`` = destroyed."""
-    size = image.shape[0]
-    out = image.copy()
-    mask = np.zeros((size, size), dtype=np.uint8)
-    budget = rng.uniform(MIN_DAMAGE_RATIO, max_damage_ratio)
-    events = int(rng.integers(1, 4))
-    for _ in range(events):
-        area = budget / events
-        kind = rng.choice(["hole", "tear", "blot"], p=[0.5, 0.3, 0.2])
-        if kind == "hole":
-            region, color = noise_hole(size, area, rng), _backing_color(rng)
-        elif kind == "tear":
-            region, color = edge_tear(size, area, rng), _backing_color(rng)
-        else:
-            region = ink_blot(size, area, rng)
-            color = np.array([rng.uniform(10, 40), rng.uniform(10, 40), rng.uniform(15, 50)], np.float32)
-        if not region.any():
-            continue
-        # Darkened, frayed paper fibres just outside a hole/tear rim (intact but discoloured).
-        rim = cv2.dilate(region, np.ones((5, 5), np.uint8)) & (1 - region)
-        out[rim.astype(bool)] *= rng.uniform(0.75, 0.95)
-        out[region.astype(bool)] = color
-        mask |= region
-    return out, mask
-
-
-def finish_capture(image: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Sensor noise + optional JPEG compression, returning ``uint8`` BGR."""
-    noisy = image + rng.normal(0.0, rng.uniform(1.0, 5.0), image.shape)
-    out = np.clip(noisy, 0, 255).astype(np.uint8)
-    if rng.random() < 0.6:
-        ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(55, 95))])
-        if ok:
-            out = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-    return out
-
-
-# --------------------------------------------------------------------------- sample
-
-
-def generate_sample(
-    rng: np.random.Generator,
-    clean_pages: list[Path] | None = None,
-    paper_textures: list[Path] | None = None,
-    tile_size: int = TILE_SIZE,
-    max_damage_ratio: float = MAX_DAMAGE_RATIO,
-    margin_px: int = MASK_MARGIN_PX,
-    max_attempts: int = 8,
-) -> Sample:
-    """Build one triplet. Resamples damage until the largest region passes the lockout limit."""
-    clean = None
-    if clean_pages:
-        page = cv2.imread(str(clean_pages[int(rng.integers(len(clean_pages)))]), cv2.IMREAD_GRAYSCALE)
-        if page is not None:
-            clean = clean_tile_from_page(page, tile_size, rng)
-    if clean is None:
-        clean = procedural_text_tile(tile_size, rng)
-
-    paper = None
-    if paper_textures:
-        texture = cv2.imread(str(paper_textures[int(rng.integers(len(paper_textures)))]), cv2.IMREAD_COLOR)
-        if texture is not None:
-            paper = paper_from_texture(texture, tile_size, rng)
-    if paper is None:
-        paper = procedural_paper(tile_size, rng)
-
-    aged = add_stains(render_faded_ink(clean, paper, rng), rng)
-    for _ in range(max_attempts):
-        damaged, mask = carve_damage(aged, rng, max_damage_ratio)
-        if margin_px > 0:  # match the inference-time safety margin in damage_mask.py
-            mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * margin_px + 1,) * 2))
-        if largest_damage_ratio(mask) <= MAX_MASK_RATIO:
-            break
-    return Sample(degraded=finish_capture(damaged, rng), mask=mask, clean=clean)
+def list_images(directory: Path | None) -> tuple[str, ...]:
+    if directory is None:
+        return ()
+    return tuple(sorted(str(p) for p in directory.rglob("*") if p.suffix.lower() in IMAGE_EXTENSIONS))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate synthetic degraded Urdu tile triplets.")
+    parser = argparse.ArgumentParser(description="Generate synthetic degraded Urdu ledger tiles.")
     parser.add_argument("--num-samples", type=int, default=15000)
     parser.add_argument("--out-dir", type=Path, default=Path("data/processed"))
-    parser.add_argument("--clean-dir", type=Path, default=None, help="Clean Urdu text page images")
-    parser.add_argument("--paper-dir", type=Path, default=None, help="Aged paper texture images")
-    parser.add_argument("--tile-size", type=int, default=TILE_SIZE)
-    parser.add_argument("--max-damage-ratio", type=float, default=MAX_DAMAGE_RATIO)
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    parser.add_argument("--font", action="append", default=[], help="Urdu font file (repeatable)")
+    parser.add_argument("--clean-dir", type=Path, default=None, help="Real clean Urdu line/page images")
+    parser.add_argument("--texture-dir", type=Path, default=None, help="Aged paper texture photos")
+    parser.add_argument("--min-mask-ratio", type=float, default=0.02)
+    parser.add_argument("--max-mask-ratio", type=float, default=0.30)
     args = parser.parse_args()
 
-    clean_pages = list_images(args.clean_dir)
-    papers = list_images(args.paper_dir)
-    if args.clean_dir and not clean_pages:
-        raise SystemExit(f"No images found in {args.clean_dir}")
-    print(f"Clean source: {len(clean_pages)} pages" if clean_pages else "Clean source: procedural strokes")
-    print(f"Paper source: {len(papers)} textures" if papers else "Paper source: procedural texture")
+    fonts = tuple(discover_urdu_fonts(args.font))
+    clean_paths = list_images(args.clean_dir)
+    if not fonts and not clean_paths:
+        raise SystemExit("No Urdu font found. Pass --font <Nastaliq.ttf>, set MIRAS_URDU_FONT, "
+                         "drop fonts in ml_pipeline/assets/fonts/, or use --clean-dir.")
 
-    dirs = {name: args.out_dir / name for name in ("degraded", "mask", "clean")}
-    for directory in dirs.values():
-        directory.mkdir(parents=True, exist_ok=True)
+    config = SynthConfig(
+        out_dir=args.out_dir,
+        seed=args.seed,
+        min_mask_ratio=args.min_mask_ratio,
+        max_mask_ratio=args.max_mask_ratio,
+        font_paths=fonts,
+        clean_paths=clean_paths,
+        texture_paths=list_images(args.texture_dir),
+    )
+    for sub in ("degraded", "mask", "clean"):
+        (args.out_dir / sub).mkdir(parents=True, exist_ok=True)
 
-    with open(args.out_dir / "manifest.csv", "w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["name", "mask_ratio", "largest_region_ratio"])
-        for index in range(args.num_samples):
-            rng = np.random.default_rng([args.seed, index])
-            sample = generate_sample(rng, clean_pages, papers, args.tile_size, args.max_damage_ratio)
-            name = f"{index:06d}.png"
-            cv2.imwrite(str(dirs["degraded"] / name), sample.degraded)
-            cv2.imwrite(str(dirs["mask"] / name), sample.mask * 255)  # load back with `> 127`
-            cv2.imwrite(str(dirs["clean"] / name), sample.clean)
-            writer.writerow([name, f"{mask_ratio(sample.mask):.4f}", f"{largest_damage_ratio(sample.mask):.4f}"])
-            if (index + 1) % 1000 == 0:
-                print(f"{index + 1}/{args.num_samples}")
-    print(f"Wrote {args.num_samples} triplets to {args.out_dir}")
+    worker = partial(generate_and_save, config=config)
+    if args.workers > 1:
+        with ProcessPoolExecutor(max_workers=args.workers) as pool:
+            ratios = list(pool.map(worker, range(args.num_samples), chunksize=64))
+    else:
+        ratios = [worker(i) for i in range(args.num_samples)]
+
+    manifest = {
+        **{k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(config).items()
+           if k not in {"clean_paths", "texture_paths"}},
+        "num_samples": args.num_samples,
+        "num_clean_images": len(clean_paths),
+        "num_textures": len(config.texture_paths),
+        "mean_mask_ratio": float(np.mean(ratios)) if ratios else 0.0,
+    }
+    (args.out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Wrote {args.num_samples} triplets to {args.out_dir} (mean mask ratio {manifest['mean_mask_ratio']:.3f})")
 
 
 if __name__ == "__main__":
