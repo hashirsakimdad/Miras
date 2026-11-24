@@ -32,6 +32,13 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-11-24 — Claude Code session (terminal, parallel) — Mask tiling & inference pixel lock
+- **Status:** Done
+- **Summary:** Worked in the same checkout in parallel with the Cursor agent. Added mask-aware tiling (padding counts as intact, overlapping mask tiles stitch as a union), `apply_pixel_lock` (hard-copies original pixels wherever `mask == 0`, per Core Rule 1), and made `MAX_MASK_RATIO` read from the environment. Its commit `3b71278` briefly replaced `synthesize_degradation.py` with a procedural-stroke version; the font-rendering version was restored in `4c01721`.
+- **Files:** `ml_pipeline/dataset_gen/patch_slicer.py`, `ml_pipeline/vision_cleanup/damage_mask.py` (modified), `ml_pipeline/tests/test_mask_tiles_and_pixel_lock.py` (added)
+- **Tests / Verification:** Full suite 30 passed; Ruff clean.
+- **Follow-ups:** Only one agent should commit at a time; claim files in `AGENTS.md` Live Status first.
+
 ### 2026-11-24 — Data & Vision Cleanup Agent — Week 1–2 cleanup engine & synthetic dataset generator
 - **Status:** Done (core); real-page validation pending
 - **Summary:** Built Stage 1 cleanup (4-point dewarp, LAB-CLAHE on L channel, Sauvola `window=25, k=0.2, R=128`), the morphological damage-mask extractor with 35% large-tear lockout helpers, the 256×256 / stride-192 tile slicer + stitcher, and the synthetic degradation generator. The generator renders real Urdu Nastaʿlīq land-record text (names, Jamabandi terms, Urdu numerals, share fractions) via raqm shaping, adds Jamabandi grid rules, aged paper, ink fading/blur, bleed-through and tea stains (not masked), then carves Perlin-noise holes, torn borders and ink blots (masked, `1 = damaged`). The damage detector first used the Sauvola binary and scored only 0.13 IoU (large holes shattered into speckle, bold ligatures flagged); switched to global paper-relative darkness + 90th-percentile stroke width, tuned by grid search to ~0.84 IoU / 0.99 recall.
