@@ -41,7 +41,7 @@ Completed work is logged in [`AGENT_WORKLOG.md`](./AGENT_WORKLOG.md).
 
 | Agent | Status | Current Task | Files Being Touched | Last Updated |
 | :--- | :--- | :--- | :--- | :--- |
-| Orchestrator Agent | IN PROGRESS | Initial repo setup and agent tracking files | `AGENTS.md`, `AGENT_WORKLOG.md`, `.gitignore`, `README.md` | 2026-11-24 |
+| Orchestrator Agent | IDLE | Setup done; waiting for the next task | — | 2026-11-24 |
 | Data & Vision Cleanup Agent | IDLE | — (next: Week 1–2 cleanup engine) | — | 2026-11-24 |
 | Inpainting Model Agent | IDLE | — | — | 2026-11-24 |
 | Backend & OCR Agent | IDLE | — | — | 2026-11-24 |
