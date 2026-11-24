@@ -23,6 +23,38 @@ Completed work is logged in [`AGENT_WORKLOG.md`](./AGENT_WORKLOG.md).
 
 ---
 
+## Claude Code + Cursor Teamwork Protocol
+
+Two AI tools share this one checkout. On 2026-11-24 they both wrote `synthesize_degradation.py` at
+the same time and one overwrote the other. These rules prevent that from happening again.
+
+**Who does what (current assignment):**
+
+| Tool | Agent roles | Owns right now |
+| :--- | :--- | :--- |
+| **Cursor** | Data & Vision Cleanup (finish), later Frontend | `ml_pipeline/dataset_gen/`, `ml_pipeline/vision_cleanup/`, `frontend/` |
+| **Claude Code** | Inpainting Model, later Backend & OCR + Legal Auditor | `ml_pipeline/inpainting/`, `ml_pipeline/evaluation/`, `backend/` |
+| **Human (owner)** | Orchestrator: assigns work, runs GPU training, approves merges | `AGENTS.md` roster, data downloads, Kaggle/Colab runs |
+
+**Rules:**
+
+1. **Claim before you touch.** Set your *Live Status* row to `IN PROGRESS` with the exact files before editing.
+   If a file is claimed by the other tool, do not edit it; write the request into its *Follow-ups* instead.
+2. **Re-read before writing.** Run `git status` and re-read any existing file right before overwriting it.
+   Never write a whole file you have not read in this session.
+3. **Commit only your own paths.** Use `git add <your paths>`, never `git add -A` / `git add .`.
+   Run `python -m pytest` and `ruff check ml_pipeline` before every commit.
+4. **One shared contract file per handoff.** Cross-agent interfaces (dataset layout, tensor shapes,
+   API schemas) are written in `AGENT_WORKLOG.md` follow-ups and must not change without a note there.
+5. **Hand off through the worklog.** When you finish, set your status to `IDLE` and log what the other tool
+   can now build on.
+
+**Frozen contract: training data (Data & Vision → Inpainting).**
+`data/processed/{degraded,mask,clean}/NNNNNN.png`, 256×256. `degraded` = BGR `uint8`;
+`clean` = grayscale `uint8` (0 ink / 255 paper); `mask` saved as 0/255, loaded as `mask > 127` → `1 = damaged`.
+
+---
+
 ## Agent Roster
 
 | # | Agent | Owns | Roadmap Weeks | Responsibilities |
@@ -43,7 +75,7 @@ Completed work is logged in [`AGENT_WORKLOG.md`](./AGENT_WORKLOG.md).
 | :--- | :--- | :--- | :--- | :--- |
 | Orchestrator Agent | IDLE | Setup done; waiting for the next task | — | 2026-11-24 |
 | Data & Vision Cleanup Agent | IDLE | Week 1–2 core done; pending: full 15,000-tile run, validation on real aged Urdu pages | — | 2026-11-24 |
-| Inpainting Model Agent | IDLE | — | — | 2026-11-24 |
+| Inpainting Model Agent (Claude Code) | IN PROGRESS | PConv U-Net, losses, dataset loader, train loop, Kaggle notebook | `ml_pipeline/inpainting/`, `ml_pipeline/evaluation/`, `ml_pipeline/tests/test_inpainting*.py`, `ml_pipeline/requirements-train.txt` | 2026-11-24 |
 | Backend & OCR Agent | IDLE | — | — | 2026-11-24 |
 | Legal Auditor Agent | IDLE | — | — | 2026-11-24 |
 | Frontend Agent | IDLE | — | — | 2026-11-24 |
