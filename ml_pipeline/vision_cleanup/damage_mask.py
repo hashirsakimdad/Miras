@@ -10,10 +10,12 @@ only thick non-stroke blobs survive. Those blobs are filtered by area and eccent
 long straight table rules) and dilated by a safety margin so the inpainting model sees the full
 damaged boundary.
 
-Defaults were tuned on synthetic triplets (mean IoU ~0.84, recall ~0.99 vs. ground truth).
+Holes that reveal a white backing sheet are found separately on colour input: aged paper is
+tinted (non-zero LAB chroma) while the backing is neutral and lighter than the paper. On an
+untinted page the two are indistinguishable, so bright-hole detection is skipped there; pass
+such holes in via ``extra_mask``.
 
-Known limitation: holes that reveal a bright backing look like paper and are not detected
-here; pass them in via ``extra_mask``.
+Defaults were tuned on synthetic triplets against ground-truth masks.
 """
 
 from __future__ import annotations
@@ -30,10 +32,15 @@ DARK_RATIO = 0.55
 PAPER_PERCENTILE = 90
 STROKE_PERCENTILE = 90
 BLOT_WIDTH_FACTOR = 3.0
-MIN_BLOB_AREA = 150
+MIN_BLOB_AREA = 100
 MAX_ECCENTRICITY = 0.995
+RULE_THICKNESS_CV = 0.15
 MASK_MARGIN_PX = 3
 MAX_MASK_RATIO = float(os.environ.get("MAX_MASK_RATIO", "0.35"))
+MIN_PAPER_CHROMA = 6.0
+BRIGHT_LIGHTNESS_MARGIN = 4.0
+BRIGHT_CHROMA_RATIO = 0.7
+BRIGHT_OPEN_PX = 7
 
 
 def _ellipse(diameter: int) -> np.ndarray:
@@ -41,11 +48,43 @@ def _ellipse(diameter: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
 
 
-def dark_layer(page: np.ndarray, dark_ratio: float = DARK_RATIO) -> np.ndarray:
-    """Grayscale/BGR/binary page -> indicator of pixels much darker than the paper (1 dark / 0 paper)."""
+def dark_layer(
+    page: np.ndarray, dark_ratio: float = DARK_RATIO, ignore: np.ndarray | None = None
+) -> np.ndarray:
+    """Grayscale/BGR/binary page -> indicator of pixels much darker than the paper (1 dark / 0 paper).
+
+    ``ignore`` marks pixels (e.g. bright backing) excluded when estimating the paper level.
+    """
     gray = page if page.ndim == 2 else cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
-    paper_level = float(np.percentile(gray, PAPER_PERCENTILE))
+    sample = gray if ignore is None or ignore.all() else gray[ignore == 0]
+    paper_level = float(np.percentile(sample, PAPER_PERCENTILE))
     return (gray < paper_level * dark_ratio).astype(np.uint8)
+
+
+def bright_hole_layer(
+    page: np.ndarray,
+    lightness_margin: float = BRIGHT_LIGHTNESS_MARGIN,
+    chroma_ratio: float = BRIGHT_CHROMA_RATIO,
+    open_px: int = BRIGHT_OPEN_PX,
+) -> np.ndarray:
+    """BGR page -> indicator of neutral white regions lighter than the tinted paper (holes on a white backing)."""
+    if page.ndim != 3:
+        return np.zeros(page.shape[:2], dtype=np.uint8)
+    lab = cv2.cvtColor(page, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lightness = lab[..., 0]
+    chroma = np.hypot(lab[..., 1] - 128.0, lab[..., 2] - 128.0)
+
+    light = lightness >= np.median(lightness)
+    tinted = light & (chroma >= 0.5 * np.percentile(chroma[light], 75))
+    if not tinted.any():
+        return np.zeros(page.shape[:2], dtype=np.uint8)
+    paper_chroma = float(np.median(chroma[tinted]))
+    if paper_chroma < MIN_PAPER_CHROMA:
+        return np.zeros(page.shape[:2], dtype=np.uint8)
+    paper_lightness = float(np.median(lightness[tinted]))
+
+    bright = (lightness >= paper_lightness + lightness_margin) & (chroma <= paper_chroma * chroma_ratio)
+    return cv2.morphologyEx(bright.astype(np.uint8), cv2.MORPH_OPEN, _ellipse(open_px))
 
 
 def estimate_stroke_width(
@@ -79,6 +118,16 @@ def _eccentricity(component: np.ndarray) -> float:
     return float(np.sqrt(max(0.0, 1.0 - minor / major)))
 
 
+def _is_ruled_line(component: np.ndarray, max_eccentricity: float) -> bool:
+    """Straight table rule: elongated with near-constant thickness. Jagged torn edges vary a lot."""
+    if _eccentricity(component) <= max_eccentricity:
+        return False
+    axis = 0 if component.shape[1] >= component.shape[0] else 1
+    thickness = component.sum(axis=axis)
+    thickness = thickness[thickness > 0]
+    return bool(thickness.std() <= RULE_THICKNESS_CV * thickness.mean())
+
+
 def extract_damage_mask(
     page: np.ndarray,
     stroke_width: float | None = None,
@@ -91,13 +140,15 @@ def extract_damage_mask(
 ) -> np.ndarray:
     """Return a ``uint8`` mask with ``1`` on tears/holes/blots and ``0`` elsewhere.
 
-    ``page`` should be the illumination-normalized image (grayscale or BGR); a Sauvola
-    binary also works but misses large uniform holes.
+    ``page`` should be the illumination-normalized image. BGR input additionally enables
+    white-backing hole detection; a Sauvola binary works but misses large uniform holes.
     """
+    bright = bright_hole_layer(page)
     width = stroke_width if stroke_width is not None else estimate_stroke_width(page)
-    dark = dark_layer(page, dark_ratio)
+    dark = dark_layer(page, dark_ratio, ignore=bright)
 
     blobs = cv2.morphologyEx(dark, cv2.MORPH_OPEN, _ellipse(int(np.ceil(width * blot_width_factor))))
+    blobs |= bright
     blobs = cv2.morphologyEx(blobs, cv2.MORPH_CLOSE, _ellipse(int(np.ceil(width))))
 
     count, labels, stats, _ = cv2.connectedComponentsWithStats(blobs, connectivity=8)
@@ -107,7 +158,7 @@ def extract_damage_mask(
             continue
         x, y, w, h = (stats[label, i] for i in range(4))
         component = (labels[y : y + h, x : x + w] == label).astype(np.uint8)
-        if _eccentricity(component) > max_eccentricity:
+        if _is_ruled_line(component, max_eccentricity):
             continue
         mask[y : y + h, x : x + w] |= component
 
@@ -141,7 +192,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
 
-    page = cv2.imread(str(args.page), cv2.IMREAD_GRAYSCALE)
+    page = cv2.imread(str(args.page), cv2.IMREAD_COLOR)
     if page is None:
         raise SystemExit(f"Could not read image: {args.page}")
 

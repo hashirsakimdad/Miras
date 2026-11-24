@@ -40,6 +40,8 @@ URDU_WORDS = [
 ]
 URDU_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 SHARE_FRACTIONS = ["1/2", "1/3", "1/4", "1/6", "1/8", "3/8", "2/3", "3/4", "5/12"]
+HEIGHT_REFERENCE = "کھیوٹ محمد"
+TEXT_HEIGHT_RANGE = (18, 32)
 
 FONT_NAME_HINTS = ("nastaliq", "nastaleeq", "nastalique", "urdtype", "urdu")
 FONT_DIRS = [
@@ -63,7 +65,7 @@ class SynthConfig:
     font_paths: tuple[str, ...] = ()
     clean_paths: tuple[str, ...] = ()
     texture_paths: tuple[str, ...] = ()
-    font_size_range: tuple[int, int] = (22, 36)
+    text_height_range: tuple[int, int] = TEXT_HEIGHT_RANGE
 
 
 @dataclass(frozen=True)
@@ -165,20 +167,31 @@ def random_line(rng: np.random.Generator, font: ImageFont.FreeTypeFont, max_widt
     return " ".join(words) or random_token(rng)
 
 
+@lru_cache(maxsize=16)
+def _height_per_point(path: str) -> float:
+    """Ink height of a reference word per font point; Nastaʿlīq fonts differ by ~2x at equal size."""
+    font = _load_font(path, 100)
+    _, top, _, bottom = font.getbbox(HEIGHT_REFERENCE, direction="rtl", language="ur")
+    return (bottom - top) / 100.0
+
+
 def render_text_tile(rng: np.random.Generator, font_paths: Sequence[str], size: int = TILE_SIZE,
-                     font_size_range: tuple[int, int] = (22, 36)) -> np.ndarray:
+                     text_height_range: tuple[int, int] = TEXT_HEIGHT_RANGE) -> np.ndarray:
     """Anti-aliased grayscale Urdu tile (0 ink / 255 paper) with optional Jamabandi rules."""
     canvas = Image.new("L", (size, size), 255)
     draw = ImageDraw.Draw(canvas)
-    font = _load_font(str(rng.choice(list(font_paths))), int(rng.integers(*font_size_range)))
+    font_path = str(rng.choice(list(font_paths)))
+    text_height = int(rng.integers(*text_height_range))
+    font = _load_font(font_path, max(8, round(text_height / _height_per_point(font_path))))
     margin = int(rng.integers(6, 18))
-    line_height = int(font.size * rng.uniform(1.5, 2.0))
+    line_height = int(text_height * rng.uniform(1.3, 1.8))
 
-    y = int(rng.integers(-font.size // 2, margin + 1))
+    y = int(rng.integers(-text_height // 2, margin + 1))
     while y < size:
         line = random_line(rng, font, size - 2 * margin)
-        draw.text((size - margin, y), line, font=font, fill=int(rng.integers(0, 40)),
-                  anchor="ra", direction="rtl", language="ur")
+        style = {"font": font, "anchor": "ra", "direction": "rtl", "language": "ur"}
+        overhang = draw.textbbox((size - margin, y), line, **style)[2] - (size - margin)
+        draw.text((size - margin - max(0, overhang), y), line, fill=int(rng.integers(0, 40)), **style)
         y += line_height
 
     if rng.random() < 0.5:
@@ -187,7 +200,7 @@ def render_text_tile(rng: np.random.Generator, font_paths: Sequence[str], size: 
             draw.line([(int(x), 0), (int(x), size)], fill=20, width=rule_width)
         if rng.random() < 0.6:
             for row in range(line_height, size, line_height):
-                draw.line([(0, row - font.size // 4), (size, row - font.size // 4)], fill=20, width=rule_width)
+                draw.line([(0, row - text_height // 4), (size, row - text_height // 4)], fill=20, width=rule_width)
     return np.asarray(canvas, dtype=np.uint8)
 
 
@@ -321,14 +334,23 @@ def random_damage_mask(rng: np.random.Generator, size: int, min_ratio: float, ma
 
 
 def fill_damage(page: np.ndarray, mask: np.ndarray, ink_color: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Fill damaged pixels with what shows through: dark table, opaque ink, or a white backing sheet."""
     size = page.shape[0]
-    backdrop = rng.uniform(10, 70) + rng.normal(0, 6, (size, size, 3))
-    if rng.random() < 0.35:
+    backing = rng.choice(["dark", "ink", "bright"], p=[0.45, 0.25, 0.30])
+    if backing == "dark":
+        backdrop = rng.uniform(10, 70) + rng.normal(0, 6, (size, size, 3))
+    elif backing == "ink":
         backdrop = ink_color[None, None, :] + rng.normal(0, 4, (size, size, 3))
+    else:
+        backdrop = rng.uniform(238, 255) + rng.normal(0, 2, (size, size, 3))
     edge = cv2.GaussianBlur(mask.astype(np.float64), (0, 0), 0.8)[..., None]
     hard = mask[..., None].astype(np.float64)
     weight = np.maximum(hard, edge)
-    return page * (1 - weight) + backdrop * weight
+    filled = page * (1 - weight) + backdrop * weight
+    if backing == "bright":
+        rim = cv2.dilate(mask, np.ones((3, 3), np.uint8)) - mask
+        filled[rim > 0] *= rng.uniform(0.75, 0.9)
+    return filled
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +363,7 @@ def make_triplet(rng: np.random.Generator, config: SynthConfig) -> Triplet:
     if config.clean_paths and (not config.font_paths or rng.random() < 0.5):
         clean_gray = crop_clean_image(rng, config.clean_paths, size)
     else:
-        clean_gray = render_text_tile(rng, config.font_paths, size, config.font_size_range)
+        clean_gray = render_text_tile(rng, config.font_paths, size, config.text_height_range)
     clean = binarize_ground_truth(clean_gray)
 
     ink_color = rng.choice([
@@ -352,8 +374,8 @@ def make_triplet(rng: np.random.Generator, config: SynthConfig) -> Triplet:
 
     page = aged_paper(rng, size, config.texture_paths)
     if rng.random() < 0.4:
-        ghost = np.fliplr(render_text_tile(rng, config.font_paths, size, config.font_size_range)) if config.font_paths \
-            else np.fliplr(clean_gray)
+        ghost = np.fliplr(render_text_tile(rng, config.font_paths, size, config.text_height_range)) \
+            if config.font_paths else np.fliplr(clean_gray)
         ghost_alpha = cv2.GaussianBlur((255.0 - ghost) / 255.0, (0, 0), 1.5) * rng.uniform(0.08, 0.22)
         page = composite_ink(page, ghost_alpha, ink_color)
 

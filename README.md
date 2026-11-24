@@ -21,7 +21,6 @@ python -m ml_pipeline.dataset_gen.synthesize_degradation --num-samples 15000 --o
 # Visual QA contact sheet + detected-mask IoU
 python -m ml_pipeline.dataset_gen.preview_samples --data-dir data/processed --out data/preview.png
 
-# Clean a real page photo, then extract its damage mask
-python -m ml_pipeline.vision_cleanup.preprocess page.jpg --out-dir data/cleanup
-python -m ml_pipeline.vision_cleanup.damage_mask data/cleanup/page_normalized.png
+# Clean a real page photo + damage mask + contact sheet
+python -m ml_pipeline.vision_cleanup.validate_page page.jpg --out-dir data/validation
 ```

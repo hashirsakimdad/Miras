@@ -47,6 +47,33 @@ def test_long_straight_rule_is_ignored() -> None:
     assert mask.sum() == 0
 
 
+def test_jagged_torn_edge_is_kept_unlike_a_rule() -> None:
+    page = np.full((256, 256), 255, dtype=np.uint8)
+    depth = 14 + np.cumsum(np.random.default_rng(0).normal(0, 4, 257)).clip(-10, 40)
+    polygon = np.vstack([[[0, 0]], np.stack([np.arange(257), depth], axis=1), [[256, 0]]]).astype(np.int32)
+    cv2.fillPoly(page, [polygon], 0)
+    mask = extract_damage_mask(page, stroke_width=3.0, margin_px=0)
+    torn = page == 0
+    assert (mask[torn] == 1).mean() > 0.9
+
+
+def _tinted_page() -> np.ndarray:
+    page = np.empty((256, 256, 3), dtype=np.uint8)
+    page[:] = (150, 200, 225)
+    for y in range(30, 230, 40):
+        cv2.line(page, (20, y), (236, y + 10), (40, 50, 70), 3)
+    return page
+
+
+def test_white_backed_hole_on_tinted_paper_is_masked() -> None:
+    page = _tinted_page()
+    cv2.circle(page, (128, 140), 25, (250, 250, 250), -1)
+    mask = extract_damage_mask(page)
+    assert mask[140, 128] == 1
+    assert mask[10, 240] == 0
+    assert extract_damage_mask(_tinted_page()).sum() == 0
+
+
 def test_extra_mask_is_merged() -> None:
     extra = np.zeros((256, 256), dtype=np.uint8)
     extra[10:20, 10:20] = 255
