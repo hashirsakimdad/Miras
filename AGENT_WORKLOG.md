@@ -22,7 +22,7 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 | :--- | :-: | :--- |
 | Orchestrator Agent | 2 | 2026-11-24 |
 | Data & Vision Cleanup Agent | 1 | 2026-11-24 |
-| Inpainting Model Agent | 0 | — |
+| Inpainting Model Agent | 1 | 2026-11-24 |
 | Backend & OCR Agent | 0 | — |
 | Legal Auditor Agent | 0 | — |
 | Frontend Agent | 0 | — |
@@ -31,6 +31,14 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 ---
 
 ## Log
+
+### 2026-11-24 — Inpainting Model Agent (Claude Code) — PConv U-Net, losses, training loop, Kaggle notebook
+- **Status:** Done (code); GPU training pending (owner runs it on Kaggle)
+- **Summary:** 6-level Partial Convolution U-Net (18.7M params) with mask renormalization and per-layer mask updates. Input is 2 channels (Sauvola binary + CLAHE gray of the degraded tile, built with Stage 1 cleanup so training matches inference); output is 1-channel clean binary. Composite loss with CLAUDE.md weights (valid + 6·hole + 0.05·VGG16 perceptual + 120·style + 0.1·TV). Training loop: AMP, 2-GPU DataParallel, paper's 2-stage schedule (encoder BN frozen from epoch 40), resume (`--resume auto`), `--time-limit-hours` safe stop, best checkpoint by val PSNR on the pixel-locked composite, hole-region ink F1, preview grids. `inference.restore_page` does tiling → per-tile 35% lockout → model → stitch → re-binarize → whole-page pixel lock, and returns the `reconstructed` map (amber pixels) and locked tiles (manual-entry).
+- **Files:** `ml_pipeline/inpainting/{pconv_unet,losses,dataset,metrics,train,inference}.py`, `ml_pipeline/inpainting/kaggle_train.ipynb`, `ml_pipeline/requirements-train.txt`, `ml_pipeline/tests/test_inpainting.py` (added)
+- **Tests / Verification:** 9 new tests pass, including: model output unchanged when pixels under the hole are altered; pixel lock exact on mask == 0; large tear tile locked and nothing invented; train → resume → inference end to end. CPU smoke run on 48 Cursor-generated tiles at full size: ~0.3 it/s CPU, previews aligned. Ruff clean.
+- **Contract for Backend agent:** `load_model(path)` + `restore_page(model, dewarped_bgr, mask) -> RestorationResult(restored, mask, reconstructed, locked_tiles)`. `reconstructed == 1` pixels are amber; `locked_tiles` -> `[ILLEGIBLE — MANUAL ENTRY REQUIRED]`.
+- **Follow-ups:** Owner: run `kaggle_train.ipynb` (smoke cell first). Claude Code: CER benchmark in `ml_pipeline/evaluation/` once an Urdu OCR engine is chosen. Cursor: `test_detected_mask_matches_synthetic_damage` fails against Cursor's uncommitted `synthesize_degradation.py` edit — fix before committing it.
 
 ### 2026-11-24 — Claude Code session (terminal, parallel) — Mask tiling & inference pixel lock
 - **Status:** Done

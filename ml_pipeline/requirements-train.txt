@@ -1,0 +1,5 @@
+# Inpainting training / inference (Kaggle & Colab already ship these).
+# Local CPU-only install: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+-r requirements.txt
+torch>=2.2
+torchvision>=0.17

@@ -75,7 +75,7 @@ the same time and one overwrote the other. These rules prevent that from happeni
 | :--- | :--- | :--- | :--- | :--- |
 | Orchestrator Agent | IDLE | Setup done; waiting for the next task | — | 2026-11-24 |
 | Data & Vision Cleanup Agent (Cursor) | IN PROGRESS | Finish Week 1–2: Noto Nastaliq font, bright-backed hole detection, real-page validation script, full 15,000-tile run | `ml_pipeline/dataset_gen/`, `ml_pipeline/vision_cleanup/`, `ml_pipeline/assets/fonts/`, `ml_pipeline/tests/test_damage_mask.py`, `ml_pipeline/tests/test_synthesize_degradation.py`, `data/processed/` | 2026-11-24 |
-| Inpainting Model Agent (Claude Code) | IN PROGRESS | PConv U-Net, losses, dataset loader, train loop, Kaggle notebook | `ml_pipeline/inpainting/`, `ml_pipeline/evaluation/`, `ml_pipeline/tests/test_inpainting*.py`, `ml_pipeline/requirements-train.txt` | 2026-11-24 |
+| Inpainting Model Agent (Claude Code) | IDLE | Training code done; waiting for owner's Kaggle run. Next: CER benchmark (`ml_pipeline/evaluation/`) | — | 2026-11-24 |
 | Backend & OCR Agent | IDLE | — | — | 2026-11-24 |
 | Legal Auditor Agent | IDLE | — | — | 2026-11-24 |
 | Frontend Agent | IDLE | — | — | 2026-11-24 |
