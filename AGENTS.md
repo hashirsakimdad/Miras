@@ -2,7 +2,7 @@
 
 This file says **who each agent is, what it owns, and what it is doing right now**.
 Every AI agent (Cursor, Claude, Codex, etc.) working on this repo must read this file and
-`claude_md_miras_ai_project_master_context.md` (the CLAUDE.md master context) before touching code.
+[`CLAUDE.md`](./CLAUDE.md) (the master engineering context) before touching code.
 
 Completed work is logged in [`AGENT_WORKLOG.md`](./AGENT_WORKLOG.md).
 

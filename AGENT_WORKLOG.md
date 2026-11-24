@@ -20,7 +20,7 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 | Agent | Tasks Done | Last Activity |
 | :--- | :-: | :--- |
-| Orchestrator Agent | 1 | 2026-11-24 |
+| Orchestrator Agent | 2 | 2026-11-24 |
 | Data & Vision Cleanup Agent | 0 | — |
 | Inpainting Model Agent | 0 | — |
 | Backend & OCR Agent | 0 | — |
@@ -31,6 +31,13 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 ---
 
 ## Log
+
+### 2026-11-24 — Orchestrator Agent — Rename master context to CLAUDE.md
+- **Status:** Done
+- **Summary:** Renamed `claude_md_miras_ai_project_master_context.md` to `CLAUDE.md` so AI tools pick it up automatically, and updated links.
+- **Files:** `CLAUDE.md` (renamed), `AGENTS.md`, `README.md`, `AGENT_WORKLOG.md` (modified)
+- **Tests / Verification:** N/A (documentation only).
+- **Follow-ups:** None.
 
 ### 2026-11-24 — Orchestrator Agent — Repository setup & agent tracking
 - **Status:** Done

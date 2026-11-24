@@ -5,6 +5,6 @@ Restores damaged Urdu Nastaʿlīq Patwari register pages, extracts structured Ja
 audits land-share arithmetic, and flags every AI-reconstructed field for clerk sign-off.
 
 - Project description: [`Project Desc.txt`](./Project%20Desc.txt)
-- Master engineering context: [`claude_md_miras_ai_project_master_context.md`](./claude_md_miras_ai_project_master_context.md)
+- Master engineering context: [`CLAUDE.md`](./CLAUDE.md)
 - Agent roster & live status: [`AGENTS.md`](./AGENTS.md)
 - Agent work history: [`AGENT_WORKLOG.md`](./AGENT_WORKLOG.md)
