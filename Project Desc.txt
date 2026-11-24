@@ -1,0 +1,170 @@
+arkdown
+# Miras-AI: Automated Legacy Land Record Recovery & Verification System
+
+## 1. Background & Ground Reality
+Across Pakistan, active property transactions are shifting toward computerized Service Delivery Centers (SDCs) and Arazi Record Centers (ARCs) managed by provincial authorities like the Board of Revenue Khyber Pakhtunkhwa and the Punjab Land Records Authority (PLRA). However, millions of legacy property records—specifically historical *Jamabandis* (*Register Haqdaran Zameen*), *Intiqal* mutations, and ancestral *Fard* deeds—remain locked inside fragile, cloth-bound *Patwari* registers (*Basta*).
+
+Whenever an inheritance dispute, historical title verification, or settlement digitization occurs, revenue clerks must pull out 40-to-80-year-old handwritten Urdu *Nastaʿlīq* registers. Decades of monsoon humidity, ink bleed-through, tea/water stains, tight book-spine curvature, and insect damage have physically destroyed strokes and diacritical dots (*nuqtas*). In *Nastaʿlīq* script, losing a single *nuqta* changes a letter entirely (e.g., *ب* vs. *پ* vs. *ت* vs. *ن*), altering a landowner's name, parentage, or *Khasra* number.
+
+## 2. Problem Statement
+Legacy land record digitization in Pakistan is severely bottlenecked because physical degradation—water stains, ink bleed-through, faded iron-gall ink, curved ledger spines, and torn paper—renders standard document scanners and general-purpose Urdu OCR engines unusable. Manual transcription by data-entry operators is slow, expensive, and prone to human tampering or transcription errors, while passing damaged pages directly into generative AI creates an unacceptable legal risk of hallucinated names, shares, or land measurements. Revenue offices lack a domain-specific, auditable recovery system capable of restoring damaged Urdu *Nastaʿlīq* register pages, extracting structured ownership tables, verifying land-share mathematics, and guaranteeing human oversight over every reconstructed character.
+
+## 3. Product Vision: What We Are Building
+**Miras-AI** is an end-to-end, human-in-the-loop **Legacy Land Record Recovery & Structuring Platform**. Rather than acting as a simple image cleaner, Miras-AI converts a smartphone or scanner photograph of a ruined *Patwari* register page into **legally verifiable, searchable database records** (Owner Name, Parentage, *Khewat*, *Khatooni*, Share Fraction, and Land Area in *Kanals/Marlas*) backed by a **Zero-Hallucination Audit Trail**.
+
+### Core Capabilities
+* **Ledger Flattening & Stain Removal:** Automatically straightens angled smartphone photos of bound registers, removes shadows across curved spines, and strips away paper yellowing and water stains while preserving delicate *nuqtas*.
+* **Targeted Stroke Reconstruction:** Isolates torn corners, burn/insect holes, and severe ink fade into a binary damage map, reconstructing missing *Nastaʿlīq* strokes strictly inside damaged regions while mathematically locking intact ink so original text cannot be altered.
+* **Tabular Legal Extraction & Math Auditing:** Slices standard *Jamabandi* columns, runs Urdu text recognition, and uses an LLM-based legal auditor to verify inheritance share fractions and land unit conversions (*20 Marlas = 1 Kanal*, *9 Sarsahi = 1 Marla*).
+* **Zero-Hallucination Clerk Sign-Off:** Overlays translucent amber highlights over every AI-reconstructed word or digit on a side-by-side comparison dashboard, allowing a revenue officer to verify or edit flagged fields before exporting a tamper-proof PDF and JSON record.
+
+---
+
+## 4. End-to-End System Workflow
+
+[1. Raw Ledger Photo Upload]
+│  (Curved spine, tea stains, torn holes, uneven lighting)
+▼
+[2. Geometry & Photometric Cleanup Engine]
+├── 4-Point Contour Perspective Dewarp (flattens curved register page)
+├── LAB Color-Space CLAHE (neutralizes book-fold shadows)
+├── Sauvola Local Adaptive Binarization (separates faint ink from stains)
+└── Morphological Damage Masking (outputs binary map of tears & holes)
+│
+▼
+[3. Overlapping Tile Slicer (256×256 Patches)]
+│
+▼
+[4. Masked Stroke Inpainting Engine]
+├── Conditions strictly on unmasked surviving strokes (mask == 0)
+├── Reconstructs missing Nastaʿlīq ligatures & nuqtas inside mask == 1
+└── Hard-Copies original cleaned pixels outside the mask (prevents tampering)
+│
+▼
+[5. Patch Stitching + Column Slicer + Urdu OCR]
+│
+▼
+[6. Agentic Legal & Arithmetic Auditor (LangGraph + Groq Llama-3.3-70B)]
+├── Checks co-owner fractional shares (Hissadari arithmetic)
+├── Validates Kanal / Marla / Sarsahi unit totals
+└── Flags low-confidence or reconstructed cells
+│
+▼
+[7. Next.js Audit Dashboard + Supabase Storage]
+└── Highlights AI-reconstructed text in AMBER for clerk sign-off & PDF/JSON export
+
+
+---
+
+## 5. Detailed Technical Architecture
+
+### Stage 1: Geometry & Photometric Cleanup
+* **4-Point Perspective Rectification:** Detects the outer border of the register sheet (`cv2.findContours` + `cv2.getPerspectiveTransform`) to warp tilted mobile captures into a flat top-down sheet.
+* **Illumination Normalization:** Converts RGB to `LAB` color space and applies Contrast Limited Adaptive Histogram Equalization (`CLAHE`) exclusively on the `L` (lightness) channel to remove uneven fold shadows without distorting ink contrast.
+* **Sauvola Local Adaptive Binarization:** Computes a local pixel threshold using neighborhood mean and standard deviation:
+  $$T(x,y) = m(x,y) \cdot \left[1 + k \cdot \left(\frac{s(x,y)}{R} - 1\right)\right]$$
+  Unlike global thresholding, Sauvola isolates faint ink over dark tea/water stains without erasing *nuqtas*.
+* **Automated Damage Masking:** Uses morphological opening/closing with elliptical structuring elements and connected-component filtering to detect irregular non-stroke blobs (tears, insect holes, ink blots), generating a binary **Damage Mask** ($1 = \text{damaged}$, $0 = \text{intact}$).
+
+### Stage 2: Masked Stroke Inpainting
+* **Partial Convolution U-Net:** Standard convolutions blur empty holes with valid ink. A Partial Convolution U-Net multiplies every sliding filter window by the binary damage mask and re-normalizes based *only* on valid surviving strokes, progressively filling gaps from encoder to decoder.
+* **Composite Loss Function:** Combines **L1 Pixel Loss** (crisp ink edges), **VGG-16 Perceptual Loss** (authentic *Nastaʿlīq* stroke curvature), and **Total Variation Loss** (eliminates jagged border artifacts).
+* **Strict Pixel Preservation Guarantee:** After inference, every pixel where `mask == 0` is overwritten with the exact original binarized pixel—making it impossible for the generative model to alter intact names or numbers.
+
+### Stage 3: Tabular Extraction, Urdu OCR & Agentic Legal Auditor
+* **Column Slicing:** Horizontal and vertical morphological line-detection kernels segment the *Jamabandi* table into its standard columns (*Khewat*, *Khatooni*, Owner Name & Parentage, Share Fraction, Land Area).
+* **Urdu Recognition:** Runs line- and word-level Urdu OCR (`PaddleOCR` / fine-tuned *Nastaʿlīq* recognizer) across each cell.
+* **Agentic Legal & Arithmetic Guardrail (`LangGraph` + `Groq` Llama-3.3-70B):** Receives the extracted JSON table alongside metadata indicating which cells overlapped the binary damage mask. The agent audits:
+  1. **Share Reconciliation:** Whether fractional inheritance/co-owner shares (*Hissadari*) sum properly.
+  2. **Land Measurement Math:** Whether *Kanals*, *Marlas*, and *Sarsahis* reconcile across sub-plots.
+  3. **Revenue Terminology:** Normalizes domain terms (*Mauza*, *Khasra*, *Intiqal*, *Wirasat*).
+
+### Stage 4: Human-in-the-Loop Audit Interface
+* **Side-by-Side Comparison Slider:** Allows clerks to drag between the raw register photo, the cleaned + masked view, and the restored output.
+* **Amber Confidence Overlays:** Any word or digit falling inside the damage mask (`mask == 1`) is highlighted in **translucent amber** in the structured form. The officer reviews only flagged fields and exports a SHA-256 hashed PDF & JSON archive linked to the untouched raw scan.
+
+---
+
+## 6. Complete Technology Stack
+
+| Layer | Technologies | Purpose |
+| :--- | :--- | :--- |
+| **Document Vision & Cleanup** | `Python 3.11`, `OpenCV`, `scikit-image`, `NumPy`, `Pillow` | Perspective dewarping, LAB-CLAHE, Sauvola binarization, damage masking, patch tiling, and synthetic degradation. |
+| **Inpainting Model** | `PyTorch`, `torchvision`, `Albumentations` | Partial Convolution U-Net training, mixed-precision inference, PSNR/SSIM evaluation. |
+| **OCR & Legal Audit Agent** | `PaddleOCR`, `LangGraph`, `LangChain`, `Groq API` (Llama-3.3-70B) | Urdu cell transcription, share/area arithmetic validation, structured JSON output. |
+| **Backend Service** | `FastAPI`, `Uvicorn`, `Pydantic` | Async endpoints for image upload, tiling, batch inference, and audit verification. |
+| **Database & File Storage** | `Supabase` (PostgreSQL + Storage Buckets) | Stores raw scans, damage masks, restored images, structured land records, and clerk audit logs. |
+| **Frontend Dashboard** | `Next.js 15` (TypeScript), `Tailwind CSS` | Interactive before/after comparison slider, amber-highlighted review queue, PDF/JSON export. |
+| **Deployment & DevOps** | `Docker`, `GitHub Actions`, `Google Cloud Run` / `Hugging Face Spaces` | Containerized deployment with automated CI/CD linting/testing and GPU inference support. |
+
+---
+
+## 7. Data Strategy & Sources
+
+1. **Printed *Nastaʿlīq* Baseline:** **CLE (Center for Language Engineering, Lahore)** Urdu Nastalique OCR Dataset and Hugging Face `Ali000007/Urdu-Ocr-Dataset` (clean *Jameel Noori Nastaleeq* pages) to learn baseline *Nastaʿlīq* ligature rules and dot placement.
+2. **Handwritten Urdu Script:** **NUST-UHWR** (~10,000 handwritten Urdu lines across 1,000 writers) and **UNHD** on Kaggle so the model handles cursive *Patwari* handwriting.
+3. **Synthetic Degradation Generator:** Custom OpenCV pipeline that blends clean text onto high-resolution stained/yellowed paper textures, applies localized Gaussian blur for ink fading, and carves Perlin-noise/polygon holes—producing **15,000+ paired `(Degraded_Tile, Damage_Mask, Clean_Ground_Truth)`** triplets (`256×256`).
+4. **Real-World Validation Set:** High-resolution historical scans from **Rekhta.org (*Makhtootat*)** plus smartphone photographs of real aged stamp papers and *Fard* copies to validate generalization on authentic Pakistani documents.
+
+---
+
+## 8. Repository Structure
+
+```text
+miras-ai/
+├── ml_pipeline/
+│   ├── dataset_gen/
+│   │   ├── synthesize_degradation.py   # Stains, ink fading, Perlin-noise tears
+│   │   └── patch_slicer.py             # 256×256 overlapping tile generator
+│   ├── vision_cleanup/
+│   │   ├── preprocess.py               # 4-point dewarp, LAB-CLAHE, Sauvola binarization
+│   │   └── damage_mask.py              # Morphological tear & blot mask extractor
+│   ├── inpainting/
+│   │   ├── pconv_unet.py               # PyTorch Partial Convolution U-Net
+│   │   ├── losses.py                   # L1 + VGG16 Perceptual + Total Variation loss
+│   │   └── train.py                    # Training loop + PSNR/SSIM tracking
+│   └── evaluation/
+│       └── benchmark_ocr.py            # Before vs. After Character Error Rate (CER)
+├── backend/
+│   ├── app/
+│   │   ├── main.py                     # FastAPI entry point
+│   │   ├── routers/documents.py        # Upload, restore, and audit endpoints
+│   │   ├── services/inference.py       # Tiling -> Cleanup -> Inpainting -> Stitching
+│   │   └── agents/legal_auditor.py     # LangGraph + Groq Llama-3.3 arithmetic audit
+│   ├── Dockerfile
+│   └── requirements.txt
+├── frontend/                           # Next.js 15 + TypeScript + Tailwind CSS
+│   └── src/components/
+│       ├── ComparisonSlider.tsx        # Raw vs. Masked vs. Restored interactive slider
+│       └── AuditForm.tsx               # Amber-highlighted fields + clerk sign-off
+└── docker-compose.yml
+9. System Requirements, Success Criteria & Limitations
+System Requirements
+Functional: Upload register photos (JPG/PNG/TIFF), automatically dewarp/binarize/mask damage, reconstruct missing strokes inside masked tiles, extract tabular Urdu fields, audit share/area math, highlight reconstructed words in amber, and export hashed PDF/JSON records.
+
+Non-Functional: End-to-end processing under 15 seconds per A4 register page on GPU; strict pixel preservation outside the damage mask; role-based clerk audit logging in Supabase.
+
+Compute: Training on 16GB+ VRAM GPU (Kaggle P100 / Colab T4); inference on 8GB RAM CPU or entry-level GPU.
+
+Success Metrics
+Text Preservation: Over 90% retention of faint ink and nuqtas across stained backgrounds without false background noise.
+
+OCR Accuracy Gain: Minimum 35%–50% reduction in Character Error Rate (CER) comparing raw-scan OCR against Miras-AI restored OCR on degraded test sheets.
+
+Audit Reliability: 100% of AI-reconstructed regions visually flagged in amber on the frontend with zero silent edits to unmasked text.
+
+Known Limitations & Mitigations
+Large Missing Spans: If a tear destroys an entire multi-word name or full Khasra number with zero surrounding stroke context, generative reconstruction cannot safely guess it. Mitigation: Masks exceeding a spatial threshold are locked as [ILLEGIBLE — MANUAL ENTRY REQUIRED] rather than guessed.
+
+Extreme Cursive (Shikasta) Handwriting: Heavy shorthand Shikasta script found in 19th-century records has lower stroke regularity than standard Nastaʿlīq registers and requires dedicated fine-tuning data.
+
+10. 12-Week Execution Roadmap
+Weeks 1–2 (Data & Cleanup Engine): Build synthesize_degradation.py, preprocess.py, and damage_mask.py; generate 15,000 paired training tiles and validate Sauvola binarization on real aged Urdu documents.
+
+Weeks 3–5 (Inpainting Model Training): Train the Partial Convolution U-Net in PyTorch; benchmark PSNR, SSIM, and stroke continuity on held-out synthetic and Rekhta test sets.
+
+Weeks 6–8 (Backend, OCR & Legal Audit Agent): Build the FastAPI patch-stitching service, integrate Urdu OCR, and wire up the LangGraph + Groq inheritance/land-unit verification agent.
+
+Weeks 9–10 (Frontend Audit UI & Supabase): Build the Next.js side-by-side comparison slider, amber confidence overlays, clerk sign-off workflow, and PDF/JSON export.
+
+Weeks 11–12 (End-to-End Benchmarking & Deployment): Measure Character Error Rate (CER) improvements on real Fard samples, containerize via Docker, and finalize deployment.
