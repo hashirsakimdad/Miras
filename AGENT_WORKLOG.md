@@ -25,12 +25,19 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 | Inpainting Model Agent | 2 | 2026-11-24 |
 | Backend & OCR Agent | 1 | 2026-11-24 |
 | Legal Auditor Agent | 2 | 2026-11-30 |
-| Frontend Agent | 1 | 2026-11-30 |
+| Frontend Agent | 2 | 2026-11-30 |
 | DevOps & QA Agent | 0 | — |
 
 ---
 
 ## Log
+
+### 2026-11-30 — Frontend Agent (Cursor) — Graphite redesign (4 screens + mock API)
+- **Status:** Done
+- **Summary:** Rebuilt `frontend/` in the Graphite design: Intake, Review, Sign-off, Records. Stack: Next.js 15, Tailwind v4 tokens, Geist + Noto Nastaliq, Phosphor icons, Zustand review store, TanStack Query, Zod schemas. Typed `lib/api.ts` returns mock JSON (ready to swap for FastAPI). Seal stays disabled until every flagged field has a decision and the confirmation checkbox is ticked. Hotkeys J/K/A/E/F on Review.
+- **Files:** `frontend/**` (rewritten), `AGENTS.md`
+- **Tests / Verification:** `npm run lint` clean; `npm run build` succeeded.
+- **Follow-ups:** Point `lib/api.ts` at live FastAPI; replace SVG samples with real page crops.
 
 ### 2026-11-30 — ML / LLM Fine-tune (Claude Code) — Qwen2.5-3B row-parser fine-tune pipeline (Kaggle)
 - **Status:** Done (code). Training waits on the owner's real labelled rows.
