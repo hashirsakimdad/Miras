@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="860" viewBox="0 0 640 860">
+  <rect width="640" height="860" fill="#F7F1E4"/>
+  <rect x="36" y="40" width="568" height="780" fill="#FFFDF8" stroke="#D2C4A4"/>
+  <path d="M36 180 H604 M36 280 H604 M36 380 H604 M36 480 H604 M36 580 H604" stroke="#D2C4A4" stroke-width="1"/>
+  <path d="M220 40 V820 M420 40 V820" stroke="#D2C4A4" stroke-width="1"/>
+  <text x="580" y="120" text-anchor="end" font-size="22" fill="#3A2A14" font-family="serif">E-E/ '3DE HD/ :D'E F(Ì</text>
+  <text x="400" y="120" text-anchor="end" font-size="18" fill="#3A2A14" font-family="monospace">1/2</text>
+  <text x="580" y="220" text-anchor="end" font-size="22" fill="#3A2A14" font-family="serif">~Ì1 (.4 HD/ :D'E F(Ì</text>
+  <text x="400" y="220" text-anchor="end" font-size="18" fill="#C98A0B" font-family="monospace">1/4</text>
+  <text x="580" y="320" text-anchor="end" font-size="22" fill="#3A2A14" font-family="serif">E3E'* 2ÌF( /.*1 :D'E F(Ì</text>
+  <text x="400" y="320" text-anchor="end" font-size="18" fill="#3A2A14" font-family="monospace">1/8</text>
+  <text x="580" y="420" text-anchor="end" font-size="18" fill="#C2410C" font-family="monospace">[ILLEGIBLE]</text>
+  <rect x="360" y="90" width="220" height="40" fill="none" stroke="#C98A0B" stroke-width="2"/>
+  <rect x="360" y="190" width="80" height="36" fill="none" stroke="#C2410C" stroke-width="2"/>
+  <text x="320" y="820" text-anchor="middle" font-size="12" fill="#7A6A4E">Restored - amber = reconstructed</text>
+</svg>

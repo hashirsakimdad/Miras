@@ -1,0 +1,133 @@
+import { z } from "zod";
+
+export const FieldFlagSchema = z.enum(["ok", "reconstructed", "math_error", "illegible"]);
+export type FieldFlag = z.infer<typeof FieldFlagSchema>;
+
+export const FieldColumnSchema = z.enum(["khewat", "khatooni", "owner", "share", "area"]);
+export type FieldColumn = z.infer<typeof FieldColumnSchema>;
+
+export const FieldSchema = z.object({
+  id: z.string(),
+  row: z.number().int(),
+  column: FieldColumnSchema,
+  ocrValue: z.string(),
+  restoredValue: z.string(),
+  finalValue: z.string().optional(),
+  flag: FieldFlagSchema,
+  confidence: z.number(),
+  reason: z.string().optional(),
+  bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+});
+export type Field = z.infer<typeof FieldSchema>;
+
+export const PageSchema = z.object({
+  id: z.string(),
+  mauza: z.string(),
+  tehsil: z.string(),
+  year: z.string(),
+  jamabandiNo: z.string(),
+  khewat: z.string(),
+  pageNo: z.number().int(),
+  images: z.object({
+    raw: z.string(),
+    restored: z.string(),
+    mask: z.string(),
+  }),
+  originalPixelRatio: z.number(),
+  scanSha256: z.string(),
+  fields: z.array(FieldSchema),
+  checks: z.object({
+    shareSum: z.string(),
+    shareOk: z.boolean(),
+    area: z.object({
+      kanal: z.number(),
+      marla: z.number(),
+      sarsahi: z.number(),
+    }),
+    areaOk: z.boolean(),
+  }),
+});
+export type Page = z.infer<typeof PageSchema>;
+
+export const AuditEntrySchema = z.object({
+  fieldId: z.string(),
+  original_ocr_value: z.string(),
+  restored_ocr_value: z.string(),
+  final_clerk_value: z.string(),
+  clerk_id: z.string(),
+  timestamp: z.string(),
+});
+export type AuditEntry = z.infer<typeof AuditEntrySchema>;
+
+export const RecordStatusSchema = z.enum(["sealed", "in_review", "needs_manual_entry"]);
+export type RecordStatus = z.infer<typeof RecordStatusSchema>;
+
+export const LandRecordSchema = z.object({
+  id: z.string(),
+  pageId: z.string(),
+  mauza: z.string(),
+  khewat: z.string(),
+  owner: z.string(),
+  year: z.string(),
+  status: RecordStatusSchema,
+  clerk: z.string(),
+  scanSha256: z.string(),
+  sealedAt: z.string().optional(),
+});
+export type LandRecord = z.infer<typeof LandRecordSchema>;
+
+export const PipelineStepStatusSchema = z.enum(["done", "running", "waiting", "error"]);
+export type PipelineStepStatus = z.infer<typeof PipelineStepStatusSchema>;
+
+export const PipelineStepSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: PipelineStepStatusSchema,
+  detail: z.string(),
+});
+export type PipelineStep = z.infer<typeof PipelineStepSchema>;
+
+export const BatchItemStatusSchema = z.enum(["Processing", "Queued", "Ready to review"]);
+export type BatchItemStatus = z.infer<typeof BatchItemStatusSchema>;
+
+export const BatchItemSchema = z.object({
+  id: z.string(),
+  pageId: z.string().optional(),
+  filename: stringOrEmpty(),
+  sizeLabel: z.string(),
+  source: z.string(),
+  status: BatchItemStatusSchema,
+  thumbUrl: z.string(),
+});
+export type BatchItem = z.infer<typeof BatchItemSchema>;
+
+function stringOrEmpty() {
+  return z.string();
+}
+
+export const BatchSchema = z.object({
+  id: z.string(),
+  mauza: z.string(),
+  tehsil: z.string(),
+  year: z.string(),
+  jamabandiNo: z.string(),
+  currentFile: z
+    .object({
+      filename: z.string(),
+      timeLeft: z.string(),
+      previewUrl: z.string(),
+    })
+    .nullable(),
+  steps: z.array(PipelineStepSchema),
+  items: z.array(BatchItemSchema),
+});
+export type Batch = z.infer<typeof BatchSchema>;
+
+export const SealPayloadSchema = z.object({
+  clerkName: z.string().min(1),
+  halqa: z.string().min(1),
+  remarks: z.string(),
+  confirmed: z.literal(true),
+  auditLog: z.array(AuditEntrySchema),
+});
+export type SealPayload = z.infer<typeof SealPayloadSchema>;
