@@ -23,4 +23,9 @@ python -m ml_pipeline.dataset_gen.preview_samples --data-dir data/processed --ou
 
 # Clean a real page photo + damage mask + contact sheet
 python -m ml_pipeline.vision_cleanup.validate_page page.jpg --out-dir data/validation
+
+# Backend API (port 8000) + clerk audit UI (port 3000)
+pip install -r backend/requirements.txt
+uvicorn backend.app.main:app --reload --port 8000
+cd frontend && npm install && npm run dev
 ```

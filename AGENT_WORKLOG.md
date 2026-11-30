@@ -21,23 +21,76 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 | Agent | Tasks Done | Last Activity |
 | :--- | :-: | :--- |
 | Orchestrator Agent | 2 | 2026-11-24 |
-| Data & Vision Cleanup Agent | 2 | 2026-11-24 |
-| Inpainting Model Agent | 1 | 2026-11-24 |
-| Backend & OCR Agent | 0 | — |
-| Legal Auditor Agent | 0 | — |
-| Frontend Agent | 0 | — |
+| Data & Vision Cleanup Agent | 3 | 2026-11-24 |
+| Inpainting Model Agent | 2 | 2026-11-24 |
+| Backend & OCR Agent | 1 | 2026-11-24 |
+| Legal Auditor Agent | 2 | 2026-11-30 |
+| Frontend Agent | 1 | 2026-11-30 |
 | DevOps & QA Agent | 0 | — |
 
 ---
 
 ## Log
 
+### 2026-11-30 — Frontend Agent (Cursor) — Next.js 15 clerk audit dashboard
+- **Status:** Done
+- **Summary:** Scaffolded `frontend/` (Next.js 15, App Router, TS, Tailwind) against the frozen Backend REST contract. Queue page supports drag/drop upload, restore, and status/mask/locked-tile columns. Audit page has a raw/mask/restored/overlay comparison slider (cell hover outlines boxes on the page), an RTL Noto Nastaliq table with amber reconstructed / red illegible / verified checkboxes, Save / Run audit / Sign off (shows 409 detail), and ExportModal for JSON/PDF + SHA-256 header. API types live in `src/lib/api.ts`. Dockerfile uses Next standalone output. Did not change the API contract.
+- **Files:** `frontend/**` (added), `AGENTS.md`, `AGENT_WORKLOG.md`, `README.md` (modified)
+- **Tests / Verification:** `npm run lint` clean; `npm run build` succeeded.
+- **Follow-ups:** Owner: commit/push backend + frontend, run `uvicorn` + `cd frontend && npm run dev`.
+
+### 2026-11-30 — Legal Auditor Agent (Claude Code) — Switch LLM review to local Qwen 2.5
+- **Status:** Done
+- **Summary:** The owner chose a local LLM instead of Groq. Added `LocalLLMClient`, which works with any
+  OpenAI-compatible server (Ollama by default at `http://localhost:11434/v1`, plus LM Studio, llama.cpp and vLLM). It
+  uses `qwen2.5:7b`, `temperature=0.0` and JSON mode, through `httpx` (no new dependency). New settings:
+  `LLM_PROVIDER=local|groq|none` (default `local`), `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_TIMEOUT=120`.
+  At startup the API checks `/models` once. If the server is down or the model is not pulled, it logs how to fix it
+  and turns the LLM step off, so audits stay arithmetic-only. The reply parser now accepts ```json fences and extra
+  prose, which small models often add. Groq still works with `LLM_PROVIDER=groq`. The LLM is still advisory only.
+- **Files:** `backend/app/config.py`, `backend/app/main.py`, `backend/app/agents/legal_auditor.py`,
+  `backend/tests/test_legal_auditor.py`, `.env.example`, `CLAUDE.md`, `AGENTS.md` (modified)
+- **Tests / Verification:** `python -m pytest` → 92 passed (4 new: request shape, missing-model check, fenced JSON,
+  server-down fallback). `ruff check ml_pipeline backend` is clean. Not tried against a real Ollama server yet.
+- **Follow-ups:** Owner: `ollama pull qwen2.5:7b`, then check `/health`. Qwen 2.5 7B on CPU may take 30–90 s per
+  audit. If that is too slow, try `qwen2.5:3b`.
+
+### 2026-11-24 — Backend & OCR + Legal Auditor + Inpainting Agent (Claude Code) — FastAPI backend, auditor, CER benchmark
+- **Status:** Done (code). The real-data parts are waiting on owner tasks (trained weights, OCR install, real pages).
+- **Summary:** Built the Weeks 6–8 backend early. **API** (`backend/app/`): upload → restore (cleanup → damage mask →
+  PConv inpainting with pixel lock → grid detection → RTL column slicing → OCR) → clerk row edits → audit → sign-off →
+  JSON/PDF export, plus a SHA-256 hash-chained audit log. The REST contract is frozen in `AGENTS.md`.
+  **Safety rules:** without weights nothing is reconstructed and every damaged cell is
+  `[ILLEGIBLE — MANUAL ENTRY REQUIRED]`. Any cell that overlaps `mask == 1` gets an amber flag. The server owns the flags,
+  so a client cannot clear them. Sign-off needs audit `pass`, no placeholders left, and every flagged field verified.
+  A signed document is frozen. **Legal Auditor:** deterministic `revenue_math` (20 Marla = 1 Kanal, 9 Sarsahi =
+  1 Marla, Hissadari sums to 1 within 1e-4 using exact fractions, Urdu and Arabic-Indic digits, Khasra total, term
+  dictionary) inside a LangGraph graph. The optional Groq `llama-3.3-70b-versatile` node runs at temperature 0 with JSON
+  output and is advisory only: it cannot change any check, and suggestions that quote text not on the page are dropped.
+  **CER benchmark:** `ml_pipeline/evaluation/benchmark_ocr.py` compares raw, cleaned and restored images, with Urdu text
+  normalization, CER/WER and a damaged-only CER, using a Tesseract or PaddleOCR engine.
+  **Storage:** local disk by default (`data/store/`), or Supabase when `.env` has its keys (`backend/supabase_schema.sql`,
+  which makes the audit log append-only).
+- **Files:** `backend/app/{main,config}.py`, `backend/app/schemas/document.py`, `backend/app/routers/documents.py`,
+  `backend/app/services/{inference,ocr_service,storage_service,export_service}.py`,
+  `backend/app/agents/{revenue_math,legal_auditor}.py`, `backend/tests/*`, `backend/{requirements.txt,Dockerfile,
+  supabase_schema.sql}`, `ml_pipeline/evaluation/benchmark_ocr.py`, `ml_pipeline/tests/test_benchmark_ocr.py`,
+  `.env.example`, `.dockerignore` (added); `pyproject.toml` (backend tests added to testpaths), `AGENTS.md`.
+- **Tests / Verification:** `python -m pytest` → 88 passed (45 new). `ruff check ml_pipeline backend` is clean. The tests
+  cover the full clerk workflow end to end, a client trying to wipe flags, sign-off blockers, hash-chain tamper
+  detection, the LLM unable to override the math, pixel lock with a tiny real PConv model, and large-tear lockout.
+  A real `uvicorn` start answers `/health` and `/docs`. PDF Urdu table checked by eye.
+- **Not verified:** PaddleOCR is not installed, so the real Urdu OCR path is untested. The Groq call and Supabase were
+  not tried against the live services. Grid detection has only been tested on synthetic ruled pages.
+- **Follow-ups:** Owner: see "Owner to-do". Cursor: Frontend Task Brief in `AGENTS.md`. Claude Code (later):
+  tune `ocr_service` grid detection and the column layout on real Jamabandi photos, and add `docker-compose.yml` and CI.
+
 ### 2026-11-24 — Data & Vision Cleanup Agent (Cursor) — Font, bright holes, validation CLI, 15k gen
-- **Status:** Done (code); 15,000-tile generation running locally to `data/processed/`
-- **Summary:** Fixed the uncommitted synth edit so `test_detected_mask_matches_synthetic_damage` passes. Added Noto Nastaliq Urdu (OFL) under `ml_pipeline/assets/fonts/` and font-height normalization so Noto and UrdType render at the same ink height. Synth `fill_damage` now includes white-backing holes (~30%). Damage mask detects those via LAB chroma on tinted paper (defaults `BRIGHT_LIGHTNESS_MARGIN=4`, `BRIGHT_CHROMA_RATIO=0.7`, tuned on 200 tiles). Added `validate_page.py` for real-photo QA. Training contract unchanged.
-- **Files:** `ml_pipeline/dataset_gen/synthesize_degradation.py` (modified), `ml_pipeline/vision_cleanup/damage_mask.py` (modified), `ml_pipeline/vision_cleanup/validate_page.py` (added), `ml_pipeline/assets/fonts/{NotoNastaliqUrdu-Variable.ttf,OFL.txt}` (added)
-- **Tests / Verification:** `python -m pytest` → 41 passed; `ruff check ml_pipeline` clean. Smoke: `validate_page` on a sample tile.
-- **Follow-ups:** Owner: drop real Fard/Rekhta photos into a folder and run `python -m ml_pipeline.vision_cleanup.validate_page <photo>`. Owner/Claude: train on `data/processed` once the 15k run finishes. Optional: add CLE / NUST-UHWR via `--clean-dir`.
+- **Status:** Done
+- **Summary:** Fixed the uncommitted synth edit so `test_detected_mask_matches_synthetic_damage` passes. Added Noto Nastaliq Urdu (OFL) under `ml_pipeline/assets/fonts/` and font-height normalization so Noto and UrdType render at the same ink height. Synth `fill_damage` now includes white-backing holes (~30%). Damage mask detects those via LAB chroma on tinted paper (defaults `BRIGHT_LIGHTNESS_MARGIN=4`, `BRIGHT_CHROMA_RATIO=0.7`, tuned on 200 tiles). Added `validate_page.py` for real-photo QA. Training contract unchanged. Full local run finished: **15,000** triplets in `data/processed/` (mean mask ratio 0.110). Checklist in `AGENTS.md` marked DONE for Weeks 1–2; Frontend Task Brief is still ASSIGNED / not started.
+- **Files:** `ml_pipeline/dataset_gen/synthesize_degradation.py` (modified), `ml_pipeline/vision_cleanup/damage_mask.py` (modified), `ml_pipeline/vision_cleanup/validate_page.py` (added), `ml_pipeline/assets/fonts/{NotoNastaliqUrdu-Variable.ttf,OFL.txt}` (added), `AGENTS.md` (checklist)
+- **Tests / Verification:** Stage 1 / dataset_gen tests green; Ruff clean. 15k generation exit 0.
+- **Follow-ups:** Owner: push `main`, drop real Fard/Rekhta photos into `data/real/` and run `validate_page`. Optional: CLE / NUST-UHWR via `--clean-dir`. Cursor next: Frontend Task Brief.
 
 ### 2026-11-24 — Inpainting Model Agent (Claude Code) — PConv U-Net, losses, training loop, Kaggle notebook
 - **Status:** Done (code); GPU training pending (owner runs it on Kaggle)
