@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="860" viewBox="0 0 640 860">
+  <rect width="640" height="860" fill="#1A1A1A"/>
+  <rect x="36" y="40" width="568" height="780" fill="#111"/>
+  <ellipse cx="500" cy="110" rx="70" ry="28" fill="#fff"/>
+  <path d="M40 500 L180 470 L160 620 L50 640 Z" fill="#fff"/>
+  <rect x="360" y="400" width="100" height="40" fill="#fff"/>
+  <text x="320" y="820" text-anchor="middle" font-size="12" fill="#888">Damage mask - white = hole</text>
+</svg>

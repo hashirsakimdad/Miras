@@ -1,43 +1,41 @@
 import type { Metadata } from "next";
-import { Noto_Nastaliq_Urdu, Source_Sans_3 } from "next/font/google";
+import { Geist, Geist_Mono, Noto_Nastaliq_Urdu } from "next/font/google";
+import AppHeader from "@/components/shell/AppHeader";
+import QueryProvider from "@/components/providers/QueryProvider";
 import "./globals.css";
 
-const sourceSans = Source_Sans_3({
+const geist = Geist({
   subsets: ["latin"],
-  variable: "--font-sans",
+  variable: "--font-geist",
+  display: "swap",
+});
+
+const geistMono = Geist_Mono({
+  subsets: ["latin"],
+  variable: "--font-geist-mono",
   display: "swap",
 });
 
 const nastaliq = Noto_Nastaliq_Urdu({
   subsets: ["arabic"],
   weight: ["400", "700"],
-  variable: "--font-urdu",
+  variable: "--font-nastaliq",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "Miras-AI — Clerk Audit Dashboard",
-  description: "Legacy land record recovery with amber-flagged human sign-off",
+  title: "Miras-AI",
+  description: "Clerk audit desk for restored Urdu land registers",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body className={`${sourceSans.variable} ${nastaliq.variable} antialiased`}>
-        <header className="border-b border-[var(--line)] bg-[var(--panel)]/90 backdrop-blur">
-          <div className="mx-auto flex max-w-7xl items-baseline justify-between gap-4 px-4 py-4 sm:px-6">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
-                Revenue clerk console
-              </p>
-              <h1 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">Miras-AI</h1>
-            </div>
-            <p className="hidden text-sm text-[var(--muted)] sm:block">
-              Zero silent hallucination · amber = AI-reconstructed
-            </p>
-          </div>
-        </header>
-        <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">{children}</main>
+      <body className={`${geist.variable} ${geistMono.variable} ${nastaliq.variable} antialiased`}>
+        <QueryProvider>
+          <AppHeader />
+          <main className="mx-auto max-w-[1440px] px-4 py-6 md:px-6">{children}</main>
+        </QueryProvider>
       </body>
     </html>
   );
