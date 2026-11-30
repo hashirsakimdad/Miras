@@ -30,3 +30,6 @@ out/
 Thumbs.db
 .vscode/
 .idea/
+
+# Playwright MCP browser automation output
+.playwright-mcp/
