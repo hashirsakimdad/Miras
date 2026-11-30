@@ -32,8 +32,8 @@ the same time and one overwrote the other. These rules prevent that from happeni
 
 | Tool | Agent roles | Owns right now |
 | :--- | :--- | :--- |
-| **Cursor** | Data & Vision Cleanup (done) → **Frontend (now)** | `ml_pipeline/dataset_gen/`, `ml_pipeline/vision_cleanup/`, `frontend/` |
-| **Claude Code** | Inpainting (done) → **Backend & OCR + Legal Auditor + CER benchmark (now)** | `ml_pipeline/inpainting/`, `ml_pipeline/evaluation/`, `backend/` |
+| **Cursor** | **Frontend + Backend** (API, OCR wiring, legal auditor graph, clerk UI) | `frontend/`, `backend/`, `.env.example`, `docker-compose` / app Dockerfiles |
+| **Claude Code** | **ML & AI** (vision, inpainting, CER, LLM fine-tune) | `ml_pipeline/` (dataset_gen, vision_cleanup, inpainting, evaluation, llm_finetune) |
 | **Human (owner)** | Orchestrator: assigns work, runs GPU training, approves merges | `AGENTS.md` roster, data downloads, Kaggle/Colab runs |
 
 **Rules:**
@@ -107,9 +107,10 @@ terminology: [{original, normalized, field, row_id}], llm_notes, llm_used, audit
 | Orchestrator Agent | IDLE | Setup done; waiting for the next task | — | 2026-11-24 |
 | Data & Vision Cleanup Agent (Cursor) | DONE | Weeks 1–2 complete (see checklist below). Next role: Frontend. | — | 2026-11-24 |
 | Inpainting Model Agent (Claude Code) | IDLE | Done: CER benchmark. Waiting on trained weights from the owner | — | 2026-11-24 |
-| Backend & OCR Agent (Claude Code) | IDLE | Done: FastAPI backend (contract frozen above) | — | 2026-11-24 |
-| Legal Auditor Agent (Claude Code) | IDLE | Done: LLM review now uses local Qwen 2.5 (Groq optional fallback) | — | 2026-11-30 |
+| Backend & OCR Agent (Cursor) | DONE | FastAPI backend committed; owns `backend/` going forward | — | 2026-11-30 |
+| Legal Auditor Agent (Cursor) | DONE | Auditor lives in `backend/app/agents/`; Claude fine-tunes models only under `ml_pipeline/llm_finetune/` | — | 2026-11-30 |
 | Frontend Agent (Cursor) | DONE | Next.js 15 audit dashboard against frozen REST API (`npm run lint` + `build` clean) | — | 2026-11-30 |
+| ML / LLM Fine-tune (Claude Code) | IN PROGRESS | Qwen2.5 fine-tune + CER — stay in `ml_pipeline/` only (do not edit `backend/` / `frontend/`) | `ml_pipeline/llm_finetune/`, `ml_pipeline/evaluation/`, `ml_pipeline/tests/test_llm_finetune.py`, `ml_pipeline/tests/test_benchmark_ocr.py` | 2026-11-30 |
 | DevOps & QA Agent | IDLE | — | — | 2026-11-24 |
 
 Status values: `IDLE` · `IN PROGRESS` · `BLOCKED (reason)` · `IN REVIEW` · `DONE` · `ASSIGNED`

@@ -42,7 +42,7 @@ Legacy land record digitization in Pakistan is severely bottlenecked because phy
 [5. Patch Stitching + Tabular Column Slicer + Urdu OCR]
        │
        ▼
-[6. Agentic Legal & Arithmetic Auditor (LangGraph + Groq Llama-3.3-70B)]
+[6. Agentic Legal & Arithmetic Auditor (LangGraph + local Qwen 2.5 LLM)]
        ├── Checks co-owner fractional shares (Hissadari arithmetic)
        ├── Validates Kanal / Marla / Sarsahi unit totals
        └── Flags low-confidence or reconstructed cells
@@ -60,7 +60,7 @@ Legacy land record digitization in Pakistan is severely bottlenecked because phy
 | :--- | :--- | :--- |
 | **Document Vision & Cleanup** | `Python 3.11`, `OpenCV`, `scikit-image`, `NumPy`, `Pillow` | 4-point contour dewarping, LAB-CLAHE shadow normalization, Sauvola adaptive binarization, morphological damage masking, patch tiling, synthetic dataset generation. |
 | **Inpainting Model** | `PyTorch`, `torchvision`, `Albumentations` | Partial Convolution (PConv) U-Net architecture, composite loss (L1 + VGG-16 Perceptual + Total Variation), mixed-precision training & inference. |
-| **OCR & Legal Audit Agent** | `PaddleOCR`, `LangGraph`, `LangChain`, `Groq API` (`llama-3.3-70b-versatile`) | Urdu cell transcription, *Hissadari* share & *Kanal/Marla/Sarsahi* arithmetic auditing, structured JSON extraction. |
+| **OCR & Legal Audit Agent** | `PaddleOCR`, `LangGraph`, `LangChain`, local LLM via OpenAI-compatible API (`Ollama` + `qwen2.5:7b`; Groq optional fallback) | Urdu cell transcription, *Hissadari* share & *Kanal/Marla/Sarsahi* arithmetic auditing, structured JSON extraction. |
 | **Backend API** | `FastAPI`, `Uvicorn`, `Pydantic v2` | Async REST endpoints for upload, patch orchestration, batch inference, audit state persistence, and PDF/JSON generation. |
 | **Database & Storage** | `Supabase` (PostgreSQL + Storage Buckets) | Stores raw scans, damage masks, restored images, extracted JSON records, and SHA-256 hashed clerk audit logs. |
 | **Frontend UI** | `Next.js 15` (App Router, TypeScript), `Tailwind CSS` | Interactive before/after comparison slider, amber-highlighted review form, RTL Urdu input support, PDF/JSON export. |
@@ -97,7 +97,7 @@ Legacy land record digitization in Pakistan is severely bottlenecked because phy
   * `share_fraction` (String & Float — e.g., `"1/4"`, `"3/8"`)
   * `land_area` (Object: `{ "kanal": int, "marla": int, "sarsahi": float }`)
   * `reconstructed_flags` (List of field keys overlapping `damage_mask == 1`)
-* **Legal Auditor Graph (`legal_auditor.py`):** A `LangGraph` state machine calling Groq (`llama-3.3-70b-versatile`) with `temperature=0.0` and structured JSON output to verify:
+* **Legal Auditor Graph (`legal_auditor.py`):** A `LangGraph` state machine calling a local Qwen 2.5 model (`qwen2.5:7b` on Ollama or any OpenAI-compatible server; Groq as optional fallback) with `temperature=0.0` and structured JSON output. The checks below are deterministic code; the LLM only adds advisory notes and cannot change them. The graph verifies:
   1. Sum of `share_fraction` across co-owners in a *Khewat* equals `1.0` (within `1e-4` tolerance).
   2. Sub-plot land areas sum cleanly to the total *Khasra* area (`20 Marlas = 1 Kanal`, `9 Sarsahi = 1 Marla`).
   3. Revenue terminology is properly normalized (*Mauza*, *Khasra*, *Intiqal*, *Wirasat*, *Hissadari*).
@@ -138,7 +138,7 @@ miras-ai/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                     # FastAPI app, CORS, lifespan model loader
-│   │   ├── config.py                   # Pydantic BaseSettings (Supabase, Groq keys)
+│   │   ├── config.py                   # Pydantic BaseSettings (Supabase, local LLM settings)
 │   │   ├── schemas/document.py         # Pydantic v2 models for Fard/Jamabandi rows
 │   │   ├── routers/documents.py        # /upload, /restore, /audit, /export endpoints
 │   │   ├── services/
@@ -146,7 +146,7 @@ miras-ai/
 │   │   │   ├── ocr_service.py          # Column slicing + Urdu OCR wrapper
 │   │   │   └── storage_service.py      # Supabase bucket & PostgreSQL persistence
 │   │   └── agents/
-│   │       └── legal_auditor.py        # LangGraph + Groq Llama-3.3 arithmetic audit
+│   │       └── legal_auditor.py        # LangGraph + local Qwen 2.5 arithmetic audit
 │   ├── tests/
 │   ├── Dockerfile
 │   └── requirements.txt
@@ -171,7 +171,7 @@ miras-ai/
 * **Frontend & RTL Handling:** Use `dir="rtl"` and *Jameel Noori Nastaleeq* / *Noto Nastaliq Urdu* web fonts on all extracted Urdu text inputs in `AuditTable.tsx` so revenue clerks can read and edit *Nastaʿlīq* naturally.
 * **Environment Variables (`.env`):**
   * `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
-  * `GROQ_API_KEY`
+  * `LLM_PROVIDER=local`, `LLM_BASE_URL=http://localhost:11434/v1`, `LLM_MODEL=qwen2.5:7b` (`GROQ_API_KEY` only if `LLM_PROVIDER=groq`)
   * `MODEL_WEIGHTS_PATH` (path to trained `pconv_unet_best.pth`)
   * `MAX_MASK_RATIO=0.35` (tiles exceeding 35% contiguous damage trigger manual-entry lockout)
 

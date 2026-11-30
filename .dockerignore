@@ -1,0 +1,7 @@
+data/
+checkpoints/
+**/__pycache__/
+**/node_modules/
+frontend/.next/
+.git/
+.env

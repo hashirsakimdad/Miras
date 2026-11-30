@@ -1,0 +1,95 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from backend.app.schemas.document import ILLEGIBLE, LandArea
+from backend.app.services.inference import RestorationService, render_overlay
+from backend.app.services.ocr_service import NullOCREngine, TableExtractor, detect_grid, parse_land_area
+from backend.tests.conftest import WidthOCR, make_page
+from ml_pipeline.inpainting.pconv_unet import PConvConfig, PConvUNet
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("4-12-3", LandArea(kanal=4, marla=12, sarsahi=3)),
+        ("۴ کنال ۱۲ مرلہ ۳ سرسائی", LandArea(kanal=4, marla=12, sarsahi=3)),
+        ("2-5", LandArea(kanal=2, marla=5)),
+        ("1-2-4.5", LandArea(kanal=1, marla=2, sarsahi=4.5)),
+        ("", None),
+        ("1-2-3-4", None),
+        ("1.5-2", None),
+    ],
+)
+def test_parse_land_area(text: str, expected: LandArea | None) -> None:
+    assert parse_land_area(text) == expected
+
+
+def test_detect_grid_finds_rows_and_columns() -> None:
+    art = RestorationService(None).process(make_page(None))
+    ys, xs = detect_grid(art.restored)
+    assert len(ys) == 4 and len(xs) == 6
+
+
+def test_no_model_marks_damaged_cell_illegible() -> None:
+    art = RestorationService(None).process(make_page(blot_row=2))
+    assert not art.model_used and art.reconstructed.sum() == 0
+    assert np.array_equal(art.restored, art.binary)  # nothing invented
+    rows = TableExtractor(WidthOCR()).extract(art.restored, art.mask, art.unrestored).rows
+    assert [r.row_id for r in rows] == ["r001", "r002"]
+    clean, damaged = rows
+    assert clean.owner_details == "احمد ولد علی" and not clean.reconstructed_flags
+    assert damaged.owner_details == ILLEGIBLE
+    assert damaged.illegible_fields == ["owner_details"] and damaged.reconstructed_flags == ["owner_details"]
+    assert damaged.khewat_no == "7" and damaged.share_value == 0.5  # undamaged cells still read
+    assert set(damaged.cells) == {"khewat_no", "khatooni_no", "owner_details", "share_fraction", "land_area"}
+
+
+def test_null_ocr_flags_every_cell_low_confidence() -> None:
+    art = RestorationService(None).process(make_page(None))
+    rows = TableExtractor(NullOCREngine()).extract(art.restored, art.mask, art.unrestored).rows
+    assert len(rows) == 2
+    assert all(
+        set(r.low_confidence_fields) == {"khewat_no", "khatooni_no", "owner_details", "share_fraction", "land_area"}
+        for r in rows
+    )
+
+
+def test_blank_page_without_grid_returns_no_rows() -> None:
+    blank = np.full((300, 600), 255, np.uint8)
+    zeros = np.zeros_like(blank)
+    assert TableExtractor(WidthOCR()).extract(blank, zeros, zeros).rows == []
+
+
+@pytest.fixture
+def tiny_weights(tmp_path: Path) -> Path:
+    torch.manual_seed(0)
+    config = PConvConfig(base_channels=8, levels=6, max_channels=32)
+    path = tmp_path / "tiny.pth"
+    torch.save({"config": vars(config), "model": PConvUNet(config).state_dict()}, path)
+    return path
+
+
+def test_model_reconstructs_amber_and_pixel_lock_holds(tiny_weights: Path) -> None:
+    service = RestorationService(tiny_weights)
+    art = service.process(make_page(blot_row=2))
+    assert art.model_used and not art.locked_tiles
+    assert art.reconstructed.sum() > 0 and art.unrestored.sum() == 0
+    intact = art.mask == 0
+    assert np.array_equal(art.restored[intact], art.binary[intact])  # Core Rule 1
+    rows = TableExtractor(WidthOCR()).extract(art.restored, art.mask, art.unrestored).rows
+    damaged = rows[1]
+    assert damaged.reconstructed_flags == ["owner_details"] and not damaged.illegible_fields
+    overlay = render_overlay(art)
+    sel = art.reconstructed.astype(bool)
+    assert (overlay[sel][:, 2] > overlay[sel][:, 0]).all()  # amber tint (R > B) on reconstructed pixels
+
+
+def test_large_tear_is_locked_even_with_model(tiny_weights: Path) -> None:
+    page = make_page(blot_row=None)
+    page[20:300, 300:620] = 10  # huge blot covering most of a tile
+    art = RestorationService(tiny_weights, max_mask_ratio=0.35).process(page)
+    assert art.locked_tiles
+    assert art.unrestored.sum() > 0

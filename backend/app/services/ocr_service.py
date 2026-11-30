@@ -1,0 +1,226 @@
+"""Jamabandi table extraction: ruled-grid detection -> column slicing -> Urdu OCR -> per-cell damage flags.
+
+Flags per field (Core Rules 2 & 3):
+* overlaps ``mask == 1`` at all                      -> ``reconstructed_flags`` (amber, clerk must verify)
+* overlaps damage that was NOT reconstructed          -> value ``[ILLEGIBLE — MANUAL ENTRY REQUIRED]``
+  (locked-out large tear, or no model loaded)            + ``illegible_fields``
+* OCR confidence below ``ocr_min_confidence``         -> ``low_confidence_fields``
+
+Columns are read right-to-left (Urdu). ``DEFAULT_COLUMNS`` maps them to fields; extra columns are ignored.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Protocol
+
+import cv2
+import numpy as np
+
+from backend.app.agents.revenue_math import normalize_digits, parse_share
+from backend.app.schemas.document import ILLEGIBLE, CellBox, JamabandiRecord, JamabandiRow, LandArea
+
+log = logging.getLogger(__name__)
+
+DEFAULT_COLUMNS: tuple[str, ...] = ("khewat_no", "khatooni_no", "owner_details", "share_fraction", "land_area")
+LINE_FRACTION = 0.5  # a ruled line must span at least half the page (after closing small gaps)
+MIN_CELL_PX = 14
+CELL_INSET_PX = 3
+MIN_INK_RATIO = 0.004  # below this a cell is treated as blank
+MIN_DAMAGE_PX = 12  # ignore single-pixel slivers from the mask margin
+
+
+class OCREngine(Protocol):
+    name: str
+
+    def read(self, cell_gray: np.ndarray) -> tuple[str, float]: ...
+
+
+class NullOCREngine:
+    """No OCR installed: every cell comes back empty with confidence 0, so the clerk types it."""
+
+    name = "none"
+
+    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+        return "", 0.0
+
+
+class PaddleOCREngine:
+    name = "paddleocr"
+
+    def __init__(self, lang: str = "ur") -> None:
+        from paddleocr import PaddleOCR
+
+        self._ocr = PaddleOCR(lang=lang, use_angle_cls=False, show_log=False)
+
+    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+        image = cv2.cvtColor(cell_gray, cv2.COLOR_GRAY2BGR)
+        result = self._ocr.ocr(image, cls=False)
+        lines = [line for page in (result or []) for line in (page or [])]
+        if not lines:
+            return "", 0.0
+        # PaddleOCR returns [box, (text, score)]; order lines top-to-bottom, words right-to-left.
+        lines.sort(key=lambda ln: (min(p[1] for p in ln[0]), -max(p[0] for p in ln[0])))
+        text = " ".join(str(ln[1][0]) for ln in lines).strip()
+        conf = float(min(ln[1][1] for ln in lines))
+        return text, conf
+
+
+def make_ocr_engine(kind: str = "auto") -> OCREngine:
+    if kind in ("auto", "paddleocr"):
+        try:
+            return PaddleOCREngine()
+        except Exception as exc:  # not installed or failed to load models
+            if kind == "paddleocr":
+                raise
+            log.warning("PaddleOCR unavailable (%s); cells will need manual entry", exc)
+    return NullOCREngine()
+
+
+def _line_positions(line_mask: np.ndarray, axis: int, min_fraction: float) -> list[int]:
+    """Centers of ruled lines from a morphologically isolated line mask. ``axis=1`` -> horizontal lines (y)."""
+    length = line_mask.shape[axis]
+    profile = (line_mask > 0).sum(axis=axis)
+    hits = np.flatnonzero(profile >= min_fraction * length)
+    if hits.size == 0:
+        return []
+    groups = np.split(hits, np.flatnonzero(np.diff(hits) > 2) + 1)
+    return [int(g.mean()) for g in groups]
+
+
+def detect_grid(binary: np.ndarray, min_fraction: float = LINE_FRACTION) -> tuple[list[int], list[int]]:
+    """Return (row_lines_y, col_lines_x) of the ruled register table, top->bottom and left->right."""
+    ink = (binary == 0).astype(np.uint8) * 255
+    h, w = ink.shape
+    horiz = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, w // 20), 1)))
+    horiz = cv2.morphologyEx(horiz, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, w // 15), 1)))
+    vert = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, h // 20))))
+    vert = cv2.morphologyEx(vert, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, h // 15))))
+    ys = _line_positions(horiz, axis=1, min_fraction=min_fraction)
+    xs = _line_positions(vert, axis=0, min_fraction=min_fraction)
+    return _drop_close(ys), _drop_close(xs)
+
+
+def _drop_close(positions: list[int], min_gap: int = MIN_CELL_PX) -> list[int]:
+    out: list[int] = []
+    for p in positions:
+        if not out or p - out[-1] >= min_gap:
+            out.append(p)
+    return out
+
+
+_AREA_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def parse_land_area(text: str) -> LandArea | None:
+    """``"4-12-3"``, ``"۴ کنال ۱۲ مرلہ ۳ سرسائی"`` -> LandArea. Numbers are read as Kanal, Marla, Sarsahi in order."""
+    nums = _AREA_NUM_RE.findall(normalize_digits(text))
+    if not nums or len(nums) > 3:
+        return None
+    values = [float(n) for n in nums] + [0.0] * (3 - len(nums))
+    if not values[0].is_integer() or not values[1].is_integer():
+        return None
+    return LandArea(kanal=int(values[0]), marla=int(values[1]), sarsahi=values[2])
+
+
+@dataclass
+class CellReading:
+    text: str
+    confidence: float
+    blank: bool
+    touches_damage: bool
+    unrestored: bool
+
+
+class RowParserHook(Protocol):
+    """Fallback for cells plain code cannot parse (``backend.app.agents.row_parser.RowParser``)."""
+
+    def apply(self, row: JamabandiRow, raw: dict[str, str]) -> list[str]: ...
+
+
+class TableExtractor:
+    def __init__(
+        self,
+        engine: OCREngine,
+        columns: tuple[str, ...] = DEFAULT_COLUMNS,
+        header_rows: int = 1,
+        min_confidence: float = 0.80,
+        row_parser: RowParserHook | None = None,
+    ) -> None:
+        self.engine = engine
+        self.columns = columns
+        self.header_rows = header_rows
+        self.min_confidence = min_confidence
+        self.row_parser = row_parser
+
+    def _read_cell(self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray, box: CellBox) -> CellReading:
+        y0, y1, x0, x1 = box.y, box.y + box.h, box.x, box.x + box.w
+        crop = restored[y0:y1, x0:x1]
+        touches = int(mask[y0:y1, x0:x1].sum()) >= MIN_DAMAGE_PX
+        lost = int(unrestored[y0:y1, x0:x1].sum()) >= MIN_DAMAGE_PX
+        blank = float((crop == 0).mean()) < MIN_INK_RATIO and not touches
+        if blank or lost:
+            return CellReading("", 1.0 if blank else 0.0, blank, touches, lost)
+        text, conf = self.engine.read(crop)
+        return CellReading(text.strip(), conf, False, touches, lost)
+
+    def extract(self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray) -> JamabandiRecord:
+        ys, xs = detect_grid(restored)
+        if len(ys) < 2 or len(xs) < 2:
+            log.info("No ruled table detected; clerk enters rows manually")
+            return JamabandiRecord()
+
+        col_bounds = list(zip(xs[:-1], xs[1:], strict=True))[::-1]  # right-to-left reading order
+        rows: list[JamabandiRow] = []
+        for r, (top, bottom) in enumerate(zip(ys[:-1], ys[1:], strict=True)):
+            if r < self.header_rows:
+                continue
+            row = JamabandiRow(row_id=f"r{r:03d}")
+            raw_text: dict[str, str] = {}
+            any_content = False
+            for field, (left, right) in zip(self.columns, col_bounds, strict=False):
+                box = CellBox(
+                    x=left + CELL_INSET_PX,
+                    y=top + CELL_INSET_PX,
+                    w=max(1, right - left - 2 * CELL_INSET_PX),
+                    h=max(1, bottom - top - 2 * CELL_INSET_PX),
+                )
+                row.cells[field] = box
+                cell = self._read_cell(restored, mask, unrestored, box)
+                if cell.blank:
+                    continue
+                any_content = True
+                if cell.touches_damage:
+                    row.reconstructed_flags.append(field)
+                if cell.unrestored:
+                    row.illegible_fields.append(field)
+                elif cell.confidence < self.min_confidence:
+                    row.low_confidence_fields.append(field)
+                self._assign(row, field, cell)
+                if not cell.unrestored:
+                    raw_text[field] = cell.text
+            if any_content:
+                if self.row_parser is not None:
+                    self.row_parser.apply(row, raw_text)
+                rows.append(row)
+        return JamabandiRecord(rows=rows)
+
+    @staticmethod
+    def _assign(row: JamabandiRow, field: str, cell: CellReading) -> None:
+        if field == "land_area":
+            if cell.unrestored:
+                return  # area stays 0-0-0 and is listed in illegible_fields
+            area = parse_land_area(cell.text)
+            if area is None:
+                if "land_area" not in row.low_confidence_fields:
+                    row.low_confidence_fields.append("land_area")
+            else:
+                row.land_area = area
+            return
+        value = ILLEGIBLE if cell.unrestored else cell.text
+        setattr(row, field, value)
+        if field == "share_fraction":
+            share = parse_share(value)
+            row.share_value = float(share) if share is not None else None

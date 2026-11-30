@@ -32,12 +32,49 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-11-30 — ML / LLM Fine-tune (Claude Code) — Qwen2.5-3B row-parser fine-tune pipeline (Kaggle)
+- **Status:** Done (code). Training waits on the owner's real labelled rows.
+- **Summary:** The owner wants our own fine-tuned LLM, trained on Kaggle, instead of Ollama. The task is parsing a
+  Jamabandi row's raw OCR text into typed fields (`"دو کنال سات مرلے"` → 2-7-0) and returning `null` instead of
+  guessing. `ml_pipeline/llm_finetune/`:
+  - `prompts.py`: the one prompt and schema shared by training and inference.
+  - `prepare_dataset.py`: checks the owner's JSONL (marla < 20, sarsahi < 9, share in (0, 1], known relations),
+    splits **by page**, and adds noisy training copies where blanked or illegible cells are labelled `null`.
+  - `evaluate.py`: per-field accuracy and `invented_rate`.
+  - `kaggle_finetune.ipynb`: Unsloth QLoRA on `Qwen2.5-3B-Instruct`, with a smoke mode. It exports
+    `miras-qwen2.5-3b-q4_k_m.gguf`.
+  - `examples/sample_rows.jsonl`: 12 made-up rows for testing only.
+- **Files:** `ml_pipeline/llm_finetune/*` (added), `ml_pipeline/tests/test_llm_finetune.py` (added).
+- **Tests / Verification:** `python -m pytest` → 114 passed. `ruff check ml_pipeline backend` is clean. The sample
+  rows go through the converter: 10 accepted, the 2 deliberately bad ones rejected, no page in two splits.
+  The notebook cells parse as Python, but the notebook has **not been run on Kaggle yet**.
+- **Ownership note:** before I saw the reassignment (Cursor owns `backend/`), I also edited backend files in the
+  working tree. None of that is committed:
+  - `backend/app/agents/row_parser.py` (new) and `backend/tests/test_row_parser.py` (new).
+  - `GGUFClient` and `LocalLLMClient` in `legal_auditor.py`.
+  - `LLM_PROVIDER=gguf|local|groq|none` and `LLM_GGUF_PATH` in `config.py` and `main.py`.
+  - a `row_parser` hook in `ocr_service.TableExtractor`.
+  - the commented llama-cpp line in `backend/requirements.txt`, and `.env.example`.
+  The row parser only fills cells plain code can't parse, never illegible cells, and never adds numbers not in the
+  cell text. Everything it fills is marked low-confidence. **Cursor: keep or rewrite these; I won't touch `backend/`
+  again.** The interface Cursor needs is the prompt in `ml_pipeline/llm_finetune/prompts.py` plus the GGUF file.
+- **Follow-ups:** Owner: collect rows (format in `ml_pipeline/llm_finetune/README.md`) → private Kaggle dataset →
+  run the notebook (SMOKE first) → `checkpoints/miras-qwen2.5-3b-q4_k_m.gguf`. AGENTS.md owner to-do step 6 still
+  says Ollama; it should point to the README instead. That is an orchestrator edit, so I left it alone.
+
+### 2026-11-30 — Orchestrator / Cursor — Ownership split + commit backend
+- **Status:** Done
+- **Summary:** Owner reassigned: **Cursor = frontend + backend**; **Claude Code = ML/AI (`ml_pipeline/`)**. Committed the existing FastAPI backend (upload → restore → audit → sign-off → export) with `.env.example` and pytest path for `backend/tests`. Left Claude's uncommitted `ml_pipeline/evaluation/`, `llm_finetune/`, and related tests alone.
+- **Files:** `backend/**`, `.env.example`, `.dockerignore`, `pyproject.toml`, `CLAUDE.md`, `AGENTS.md`, `AGENT_WORKLOG.md`
+- **Tests / Verification:** `python -m pytest backend/tests -q` (run before commit).
+- **Follow-ups:** Claude: keep fine-tune/CER under `ml_pipeline/` only. Cursor: wire `docker-compose` next if needed.
+
 ### 2026-11-30 — Frontend Agent (Cursor) — Next.js 15 clerk audit dashboard
 - **Status:** Done
 - **Summary:** Scaffolded `frontend/` (Next.js 15, App Router, TS, Tailwind) against the frozen Backend REST contract. Queue page supports drag/drop upload, restore, and status/mask/locked-tile columns. Audit page has a raw/mask/restored/overlay comparison slider (cell hover outlines boxes on the page), an RTL Noto Nastaliq table with amber reconstructed / red illegible / verified checkboxes, Save / Run audit / Sign off (shows 409 detail), and ExportModal for JSON/PDF + SHA-256 header. API types live in `src/lib/api.ts`. Dockerfile uses Next standalone output. Did not change the API contract.
 - **Files:** `frontend/**` (added), `AGENTS.md`, `AGENT_WORKLOG.md`, `README.md` (modified)
 - **Tests / Verification:** `npm run lint` clean; `npm run build` succeeded.
-- **Follow-ups:** Owner: commit/push backend + frontend, run `uvicorn` + `cd frontend && npm run dev`.
+- **Follow-ups:** Owner: run `uvicorn` + `cd frontend && npm run dev`.
 
 ### 2026-11-30 — Legal Auditor Agent (Claude Code) — Switch LLM review to local Qwen 2.5
 - **Status:** Done

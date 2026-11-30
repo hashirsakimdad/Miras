@@ -11,4 +11,4 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
-testpaths = ["ml_pipeline/tests"]
+testpaths = ["ml_pipeline/tests", "backend/tests"]

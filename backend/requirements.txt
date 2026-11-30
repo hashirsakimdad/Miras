@@ -1,0 +1,18 @@
+# Backend API (Python 3.11+). Install from the repo root: pip install -r backend/requirements.txt
+-r ../ml_pipeline/requirements-train.txt
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+python-multipart>=0.0.9
+httpx>=0.27
+langgraph>=0.2
+groq>=0.11
+supabase>=2.5
+reportlab>=4.2
+# Urdu OCR (optional, large download). Without it the clerk types every cell:
+# paddlepaddle>=2.6
+# paddleocr>=2.8,<3
+# Fine-tuned LLM runtime (optional). Prebuilt CPU wheels (no compiler needed, incl. Windows):
+# pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+# llama-cpp-python>=0.3
