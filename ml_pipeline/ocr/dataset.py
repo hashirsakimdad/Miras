@@ -22,6 +22,7 @@ import random
 import time
 import zlib
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -77,13 +78,23 @@ def _index(root: Path | FileIndex) -> FileIndex:
     return root if isinstance(root, FileIndex) else FileIndex(root)
 
 
+def _read_texts(paths: list[Path], workers: int = 32) -> list[str]:
+    """Read many small label files in parallel: each first read on a network mount costs a round trip."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda q: q.read_text(encoding="utf-8-sig", errors="ignore"), paths))
+
+
 def find_unhd(root: Path | FileIndex) -> list[Sample]:
     idx, out = _index(root), []
+    pairs = []
     for gt in idx.files(lambda n: n.endswith(".gt.txt")):
         stem = gt.name[: -len(".gt.txt")]
         img = next((gt.with_name(stem + e) for e in IMAGE_EXTS if stem + e in idx.names(gt.parent)), None)
-        text = normalize_label(gt.read_text(encoding="utf-8-sig", errors="ignore"))
-        if img and text:
+        if img:
+            pairs.append((gt, img, stem))
+    for (_, img, stem), raw in zip(pairs, _read_texts([g for g, _, _ in pairs]), strict=True):
+        text = normalize_label(raw)
+        if text:
             out.append(Sample(img, text, "unhd", "unhd:" + stem.split("_")[0]))
     return out
 
