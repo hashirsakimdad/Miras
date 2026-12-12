@@ -164,7 +164,26 @@ def paddle_engine(lang: str = "ur") -> OCRFn:
     return run
 
 
-ENGINES: dict[str, Callable[[], OCRFn]] = {"tesseract": tesseract_engine, "paddleocr": paddle_engine}
+def crnn_engine(weights: Path | None = None, device: str = "cpu") -> OCRFn:
+    """Our handwritten-Urdu CRNN (the backend's default OCR). Weights from ``--ocr-weights``."""
+    from ml_pipeline.ocr.recognizer import CRNNRecognizer
+
+    if weights is None:
+        raise SystemExit("--engine crnn needs --ocr-weights checkpoints/ocr_crnn_best.pth")
+    rec = CRNNRecognizer(weights, device=device)
+
+    def run(img: np.ndarray) -> str:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        return rec.read(gray)[0]
+
+    return run
+
+
+ENGINES: dict[str, Callable[..., OCRFn]] = {
+    "tesseract": tesseract_engine,
+    "paddleocr": paddle_engine,
+    "crnn": crnn_engine,
+}
 
 
 def run_benchmark(
@@ -219,6 +238,7 @@ def main() -> None:
     parser.add_argument("--engine", choices=sorted(ENGINES), default="paddleocr")
     parser.add_argument("--weights", type=Path, default=None, help="pconv_unet_best.pth; enables the restored variant")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--ocr-weights", type=Path, default=None, help="ocr_crnn_best.pth for --engine crnn")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--strip-diacritics", action="store_true")
     parser.add_argument("--out", type=Path, default=None, help="Write a JSON report here")
@@ -234,7 +254,8 @@ def main() -> None:
 
         model = load_model(args.weights, args.device)
     rows: list[dict] = []
-    summary = run_benchmark(samples, ENGINES[args.engine](), model, args.strip_diacritics, rows)
+    ocr = crnn_engine(args.ocr_weights, args.device) if args.engine == "crnn" else ENGINES[args.engine]()
+    summary = run_benchmark(samples, ocr, model, args.strip_diacritics, rows)
     print(format_table(summary))
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

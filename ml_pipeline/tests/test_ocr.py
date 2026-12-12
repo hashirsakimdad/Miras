@@ -250,3 +250,25 @@ def test_init_weights_copies_rows_by_character():
     for ch in ("<blank>", "ا", "ب", "1"):
         assert torch.equal(new.head.weight[new_cs.index[ch]], old.head.weight[old_cs.index[ch]])
     assert torch.equal(new.cnn[0].weight, old.cnn[0].weight)
+
+
+def test_damaged_lines_mask_only_painted_damage(tmp_path):
+    from ml_pipeline.evaluation.make_damaged_lines import damage
+
+    img = np.full((80, 400, 3), 225, np.uint8)
+    cv2.putText(img, "khasra 123", (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (20, 20, 20), 3)
+    out, mask = damage(img, np.random.default_rng(0))
+    assert out.shape == img.shape and mask.dtype == np.uint8 and set(np.unique(mask)) <= {0, 1}
+    assert 0.0 < mask.mean() < 0.5  # some damage, never the whole line
+    assert (mask[cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) < 128] == 1).any()  # it lands on ink
+
+
+def test_benchmark_runs_with_the_crnn_engine(tmp_path):
+    from ml_pipeline.evaluation.benchmark_ocr import Sample, crnn_engine, run_benchmark
+    from ml_pipeline.ocr.train import save
+
+    cs = Charset.from_texts(TEXTS * 2)
+    save(tmp_path / "ocr.pth", CRNN(CRNNConfig(num_classes=len(cs))), cs)
+    _line_image(tmp_path / "a.png", 0)
+    summary = run_benchmark([Sample("a", tmp_path / "a.png", TEXTS[0])], crnn_engine(tmp_path / "ocr.pth"))
+    assert set(summary) == {"raw", "cleaned"} and summary["raw"]["n"] == 1
