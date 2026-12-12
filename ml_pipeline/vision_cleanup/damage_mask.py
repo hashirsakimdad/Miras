@@ -48,9 +48,7 @@ def _ellipse(diameter: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
 
 
-def dark_layer(
-    page: np.ndarray, dark_ratio: float = DARK_RATIO, ignore: np.ndarray | None = None
-) -> np.ndarray:
+def dark_layer(page: np.ndarray, dark_ratio: float = DARK_RATIO, ignore: np.ndarray | None = None) -> np.ndarray:
     """Grayscale/BGR/binary page -> indicator of pixels much darker than the paper (1 dark / 0 paper).
 
     ``ignore`` marks pixels (e.g. bright backing) excluded when estimating the paper level.

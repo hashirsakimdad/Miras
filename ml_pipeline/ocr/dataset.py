@@ -16,8 +16,10 @@ validation CER measures reading *new* handwriting, not memorised lines.
 from __future__ import annotations
 
 import csv
+import json
 import os
 import random
+import time
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -50,8 +52,14 @@ class FileIndex:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.dirs: dict[Path, list[str]] = {}
+        self._name_sets: dict[Path, set[str]] = {}
         for dirpath, _, files in os.walk(self.root):
             self.dirs[Path(dirpath)] = files
+
+    def names(self, folder: Path) -> set[str]:
+        if folder not in self._name_sets:
+            self._name_sets[folder] = set(self.dirs.get(folder, ()))
+        return self._name_sets[folder]
 
     def files(self, predicate: Callable[[str], bool]) -> Iterator[Path]:
         for folder, names in self.dirs.items():
@@ -73,8 +81,7 @@ def find_unhd(root: Path | FileIndex) -> list[Sample]:
     idx, out = _index(root), []
     for gt in idx.files(lambda n: n.endswith(".gt.txt")):
         stem = gt.name[: -len(".gt.txt")]
-        names = set(idx.dirs[gt.parent])
-        img = next((gt.with_name(stem + e) for e in IMAGE_EXTS if stem + e in names), None)
+        img = next((gt.with_name(stem + e) for e in IMAGE_EXTS if stem + e in idx.names(gt.parent)), None)
         text = normalize_label(gt.read_text(encoding="utf-8-sig", errors="ignore"))
         if img and text:
             out.append(Sample(img, text, "unhd", "unhd:" + stem.split("_")[0]))
@@ -134,16 +141,28 @@ def find_manifests(root: Path | FileIndex) -> list[Sample]:
     return out
 
 
-def collect_samples(roots: Iterable[Path]) -> list[Sample]:
+def collect_samples(roots: Iterable[Path], cache: Path | None = None) -> list[Sample]:
+    """Every labelled line under ``roots``. With ``cache``, reuse a previous scan saved there (or save this one)."""
+    if cache is not None and Path(cache).exists():
+        rows = json.loads(Path(cache).read_text(encoding="utf-8"))
+        return [Sample(Path(r["path"]), r["text"], r["source"], r["group"]) for r in rows]
     samples: list[Sample] = []
     seen: set[Path] = set()
     for root in roots:
+        t0 = time.time()
         idx = FileIndex(Path(root))
+        print(f"indexed {sum(map(len, idx.dirs.values()))} files under {root} in {time.time() - t0:.0f}s", flush=True)
         for finder in (find_unhd, find_pucit, find_urdoocr, find_manifests):
-            for s in finder(idx):
+            t0 = time.time()
+            found = finder(idx)
+            print(f"  {finder.__name__}: {len(found)} lines in {time.time() - t0:.0f}s", flush=True)
+            for s in found:
                 if s.path not in seen:
                     seen.add(s.path)
                     samples.append(s)
+    if cache is not None:
+        rows = [{"path": str(x.path), "text": x.text, "source": x.source, "group": x.group} for x in samples]
+        Path(cache).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     return samples
 
 

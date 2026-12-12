@@ -197,8 +197,15 @@ def prepare(
         if name == "train":
             for _ in range(augment_copies):
                 raw, gold = augment(rec["raw"], rec["gold"], rng)
-                splits[name].append({"messages": build_messages(raw, gold), "page": rec["page"], "raw": raw,
-                                     "gold": gold, "augmented": True})
+                splits[name].append(
+                    {
+                        "messages": build_messages(raw, gold),
+                        "page": rec["page"],
+                        "raw": raw,
+                        "gold": gold,
+                        "augmented": True,
+                    }
+                )
     rng.shuffle(splits["train"])
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, rows in splits.items():

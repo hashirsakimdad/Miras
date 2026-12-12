@@ -67,8 +67,12 @@ def test_augment_only_nulls_what_it_blanks() -> None:
     rng = random.Random(1)
     for _ in range(200):
         noisy, gold = augment(raw, GOLD, rng)
-        for raw_key, ans_key in [("khewat_no", "khewat_no"), ("share_fraction", "share_fraction"),
-                                 ("land_area", "land_area"), ("owner_details", "owner")]:
+        for raw_key, ans_key in [
+            ("khewat_no", "khewat_no"),
+            ("share_fraction", "share_fraction"),
+            ("land_area", "land_area"),
+            ("owner_details", "owner"),
+        ]:
             if noisy[raw_key] in ("", ILLEGIBLE):
                 assert gold[ans_key] is None
             else:

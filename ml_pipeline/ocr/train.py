@@ -45,6 +45,7 @@ FIELDS = ["epoch", "lr", "train_loss", "val_loss", "val_cer", "val_wer", "second
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Train the Miras-AI handwritten Urdu CRNN.")
     p.add_argument("--data-roots", type=Path, nargs="+", required=True)
+    p.add_argument("--sample-cache", type=Path, default=None, help="JSON list of labelled lines (reused if present)")
     p.add_argument("--out-dir", type=Path, default=Path("checkpoints"))
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=32)
@@ -97,7 +98,7 @@ def main(argv: list[str] | None = None) -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     start = time.time()
 
-    samples = collect_samples(args.data_roots)
+    samples = collect_samples(args.data_roots, cache=args.sample_cache)
     by_source = defaultdict(int)
     for s in samples:
         by_source[s.source] += 1

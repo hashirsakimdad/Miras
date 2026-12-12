@@ -174,3 +174,12 @@ def test_pucit_excel_labels_prefer_revised_text(tmp_path):
     samples = sorted(find_pucit(tmp_path), key=lambda s: (s.group, s.path.name))
     assert [s.text for s in samples] == ["بنا پر", "صرف کیپشن", "بنا پر", "صرف کیپشن"]
     assert {s.group for s in samples} == {"pucit:59", "test"}
+
+
+def test_sample_cache_round_trip(tmp_path):
+    _fake_corpus(tmp_path / "data")
+    cache = tmp_path / "samples.json"
+    first = collect_samples([tmp_path / "data"], cache=cache)
+    assert cache.exists()
+    (tmp_path / "data" / "cells" / "register.ocr.csv").unlink()  # a rescan would now differ
+    assert collect_samples([tmp_path / "data"], cache=cache) == first
