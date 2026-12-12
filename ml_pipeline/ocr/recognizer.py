@@ -24,8 +24,9 @@ class CRNNRecognizer:
     def read(self, gray: np.ndarray) -> tuple[str, float]:
         """``gray``: uint8 line or cell image, dark ink on light paper. Returns ``(text, confidence)``.
 
-        Confidence is the lowest per-character probability on the best path, so one doubtful letter is
-        enough to send the cell to the clerk.
+        Confidence is the weakest decoded letter's probability, so one doubtful letter is enough to send the
+        cell to the clerk. A letter spans a run of frames; it scores its most certain frame, because the frames
+        at its edges blur into the neighbouring blank and say nothing about which letter it is.
         """
         if gray.ndim == 3:
             gray = gray.mean(axis=2).astype(np.uint8)
@@ -35,5 +36,20 @@ class CRNNRecognizer:
         text = self.charset.decode_greedy(idx.tolist())
         if not text:
             return "", 0.0
-        chars = best[idx != 0]
-        return text, float(chars.min()) if chars.numel() else 0.0
+        return text, letter_confidence(best.tolist(), idx.tolist())
+
+
+def letter_confidence(best: list[float], idx: list[int]) -> float:
+    """Min over decoded letters of each letter's peak frame probability (CTC runs of one non-blank class)."""
+    peaks: list[float] = []
+    prev = 0
+    for p, i in zip(best, idx, strict=True):
+        if i == 0:
+            prev = 0
+            continue
+        if i != prev:
+            peaks.append(p)
+        else:
+            peaks[-1] = max(peaks[-1], p)
+        prev = i
+    return min(peaks) if peaks else 0.0

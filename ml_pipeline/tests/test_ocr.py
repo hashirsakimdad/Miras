@@ -183,3 +183,28 @@ def test_sample_cache_round_trip(tmp_path):
     assert cache.exists()
     (tmp_path / "data" / "cells" / "register.ocr.csv").unlink()  # a rescan would now differ
     assert collect_samples([tmp_path / "data"], cache=cache) == first
+
+
+def test_letter_confidence_scores_each_letter_by_its_peak_frame():
+    from ml_pipeline.ocr.recognizer import letter_confidence
+
+    # frames: blank, a(0.6), a(0.95), blank, b(0.9), b(0.4), b(0.85), blank
+    idx = [0, 1, 1, 0, 2, 2, 2, 0]
+    best = [0.99, 0.6, 0.95, 0.99, 0.9, 0.4, 0.85, 0.99]
+    assert letter_confidence(best, idx) == pytest.approx(0.9)  # min(a=0.95, b=0.9), edge frames ignored
+    assert letter_confidence([0.99, 0.99], [0, 0]) == 0.0
+    # the same letter twice needs a blank between: two separate letters, each with its own peak
+    assert letter_confidence([0.7, 0.99, 0.8], [1, 0, 1]) == pytest.approx(0.7)
+
+
+def test_calibration_sweep_picks_lowest_threshold_meeting_recall():
+    from ml_pipeline.ocr.calibrate import sweep
+
+    conf = [0.99, 0.98, 0.95, 0.62, 0.55, 0.41, 0.97, 0.88]
+    wrong = [False, False, False, True, True, True, False, True]
+    out = sweep(conf, wrong, target_recall=0.95)
+    by_t = {r["threshold"]: r for r in out["rows"]}
+    assert out["recommended_threshold"] == 0.9  # 0.88 is the most confident misread line
+    assert by_t[0.9]["error_recall"] == 1.0 and by_t[0.9]["missed_errors"] == 0
+    assert by_t[0.65]["missed_errors"] == 1
+    assert by_t[0.9]["flagged_fraction"] == pytest.approx(4 / 8)
