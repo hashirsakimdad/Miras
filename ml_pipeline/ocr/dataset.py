@@ -16,9 +16,10 @@ validation CER measures reading *new* handwriting, not memorised lines.
 from __future__ import annotations
 
 import csv
+import os
 import random
 import zlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,29 +43,52 @@ class Sample:
     group: str  # writer / page id used for leakage-free splits; "test" pins a sample to the test split
 
 
-def _images_by_stem(folder: Path) -> dict[str, Path]:
-    return {p.stem: p for p in folder.rglob("*") if p.suffix.lower() in IMAGE_EXTS}
+class FileIndex:
+    """One ``os.walk`` over a root, so each dataset reader looks files up instead of walking the tree again
+    (Kaggle's ``/kaggle/input`` is a slow network mount with tens of thousands of line images)."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.dirs: dict[Path, list[str]] = {}
+        for dirpath, _, files in os.walk(self.root):
+            self.dirs[Path(dirpath)] = files
+
+    def files(self, predicate: Callable[[str], bool]) -> Iterator[Path]:
+        for folder, names in self.dirs.items():
+            for name in names:
+                if predicate(name):
+                    yield folder / name
+
+    def images_under(self, folder: Path) -> Iterator[Path]:
+        for d, names in self.dirs.items():
+            if d == folder or folder in d.parents:
+                yield from (d / n for n in names if n.lower().endswith(IMAGE_EXTS))
 
 
-def find_unhd(root: Path) -> list[Sample]:
-    out = []
-    for gt in root.rglob("*.gt.txt"):
+def _index(root: Path | FileIndex) -> FileIndex:
+    return root if isinstance(root, FileIndex) else FileIndex(root)
+
+
+def find_unhd(root: Path | FileIndex) -> list[Sample]:
+    idx, out = _index(root), []
+    for gt in idx.files(lambda n: n.endswith(".gt.txt")):
         stem = gt.name[: -len(".gt.txt")]
-        img = next((gt.with_name(stem + e) for e in IMAGE_EXTS if gt.with_name(stem + e).exists()), None)
+        names = set(idx.dirs[gt.parent])
+        img = next((gt.with_name(stem + e) for e in IMAGE_EXTS if stem + e in names), None)
         text = normalize_label(gt.read_text(encoding="utf-8-sig", errors="ignore"))
         if img and text:
             out.append(Sample(img, text, "unhd", "unhd:" + stem.split("_")[0]))
     return out
 
 
-def find_pucit(root: Path) -> list[Sample]:
-    out = []
-    for xlsx in root.rglob("*labels*.xlsx"):
+def find_pucit(root: Path | FileIndex) -> list[Sample]:
+    idx, out = _index(root), []
+    for xlsx in idx.files(lambda n: "labels" in n.lower() and n.lower().endswith(".xlsx")):
         split = "test" if "test" in xlsx.name.lower() else "train"
         folder = xlsx.parent / f"{split}_lines"
-        if not folder.is_dir():
+        if folder not in idx.dirs:
             continue
-        images = _images_by_stem(folder)
+        images = {p.stem: p for p in idx.images_under(folder)}
         from openpyxl import load_workbook  # only needed for PUCIT
 
         rows = load_workbook(xlsx, read_only=True).active.iter_rows(values_only=True)
@@ -82,12 +106,12 @@ def find_pucit(root: Path) -> list[Sample]:
     return out
 
 
-def find_urdoocr(root: Path) -> list[Sample]:
-    out = []
-    for csv_path in root.rglob("main.csv"):
-        images = {}
-        for p in csv_path.parent.rglob("*"):
-            if p.suffix.lower() in IMAGE_EXTS and "degraded" not in p.parent.name.replace("undegraded", ""):
+def find_urdoocr(root: Path | FileIndex) -> list[Sample]:
+    idx, out = _index(root), []
+    for csv_path in idx.files(lambda n: n == "main.csv"):
+        images: dict[str, Path] = {}
+        for p in idx.images_under(csv_path.parent):
+            if "degraded" not in p.parent.name.replace("undegraded", ""):  # clean lines only
                 images.setdefault(p.name, p)
         with open(csv_path, encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
@@ -98,9 +122,9 @@ def find_urdoocr(root: Path) -> list[Sample]:
     return out
 
 
-def find_manifests(root: Path) -> list[Sample]:
-    out = []
-    for csv_path in root.rglob("*.ocr.csv"):
+def find_manifests(root: Path | FileIndex) -> list[Sample]:
+    idx, out = _index(root), []
+    for csv_path in idx.files(lambda n: n.endswith(".ocr.csv")):
         with open(csv_path, encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
                 img = (csv_path.parent / row["image"]).resolve()
@@ -114,8 +138,9 @@ def collect_samples(roots: Iterable[Path]) -> list[Sample]:
     samples: list[Sample] = []
     seen: set[Path] = set()
     for root in roots:
+        idx = FileIndex(Path(root))
         for finder in (find_unhd, find_pucit, find_urdoocr, find_manifests):
-            for s in finder(Path(root)):
+            for s in finder(idx):
                 if s.path not in seen:
                     seen.add(s.path)
                     samples.append(s)
