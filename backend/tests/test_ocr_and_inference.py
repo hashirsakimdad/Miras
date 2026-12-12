@@ -93,3 +93,26 @@ def test_large_tear_is_locked_even_with_model(tiny_weights: Path) -> None:
     art = RestorationService(tiny_weights, max_mask_ratio=0.35).process(page)
     assert art.locked_tiles
     assert art.unrestored.sum() > 0
+
+
+def test_make_ocr_engine_prefers_trained_crnn(tmp_path):
+    import torch
+
+    from backend.app.services.ocr_service import CRNNEngine, NullOCREngine, make_ocr_engine
+    from ml_pipeline.ocr.charset import Charset
+    from ml_pipeline.ocr.model import CRNN, CRNNConfig, config_dict
+
+    cs = Charset.from_texts(["احمد ولد کریم"], min_count=1)
+    model = CRNN(CRNNConfig(num_classes=len(cs)))
+    weights = tmp_path / "ocr_crnn_best.pth"
+    torch.save({"model": model.state_dict(), "config": config_dict(model.cfg), "charset": cs.chars[1:]}, weights)
+
+    engine = make_ocr_engine("auto", weights)
+    assert isinstance(engine, CRNNEngine)
+    cell = np.full((50, 200), 255, np.uint8)
+    cell[23:27, 20:180] = 0
+    text, conf = engine.read(cell)
+    assert isinstance(text, str) and 0.0 <= conf <= 1.0
+    assert isinstance(make_ocr_engine("none", weights), NullOCREngine)
+    with pytest.raises(FileNotFoundError):
+        make_ocr_engine("crnn", tmp_path / "missing.pth")

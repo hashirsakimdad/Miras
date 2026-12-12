@@ -27,7 +27,9 @@ def init_state(app: FastAPI, settings: Settings) -> None:
     app.state.llm = make_llm_client(settings)
     row_parser = RowParser(app.state.llm) if app.state.llm is not None and settings.llm_row_parser else None
     app.state.extractor = TableExtractor(
-        make_ocr_engine(settings.ocr_engine), min_confidence=settings.ocr_min_confidence, row_parser=row_parser
+        make_ocr_engine(settings.ocr_engine, settings.ocr_weights_path, settings.device),
+        min_confidence=settings.ocr_min_confidence,
+        row_parser=row_parser,
     )
     if settings.supabase_enabled:
         app.state.storage = SupabaseStorage(

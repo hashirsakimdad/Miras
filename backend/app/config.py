@@ -43,8 +43,10 @@ class Settings(BaseSettings):
     device: str = "cpu"
     max_mask_ratio: float = 0.35
 
-    # OCR: "auto" uses PaddleOCR if installed, otherwise "none" (clerk types every cell).
+    # OCR: "auto" uses our handwritten-Urdu CRNN when ocr_weights_path exists, else PaddleOCR if installed,
+    # else "none" (clerk types every cell). Force one with "crnn", "paddleocr" or "none".
     ocr_engine: str = "auto"
+    ocr_weights_path: Path | None = REPO_ROOT / "checkpoints" / "ocr_crnn_best.pth"
     ocr_min_confidence: float = 0.80
 
     local_store_dir: Path = REPO_ROOT / "data" / "store"
