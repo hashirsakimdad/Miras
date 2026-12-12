@@ -6,37 +6,38 @@ notebooks are in `ml_pipeline/*/kaggle_*.ipynb`. Re-measure and update a card wh
 
 ---
 
-## 1. Urdu line OCR — `checkpoints/ocr_crnn_best.pth`
+## 1. Urdu OCR — `checkpoints/ocr_crnn_best.pth` (v2, register cells)
 
 | | |
 |---|---|
 | Architecture | CRNN: VGG-style CNN (64-px line height) → 2-layer BiLSTM (256) → CTC, 142 characters |
-| Code | `ml_pipeline/ocr/` (`train.py`, `recognizer.py`, `calibrate.py`); served by `backend/app/services/ocr_service.py` |
-| Training data | UNHD + PUCIT-OHUL handwriting, UrduOCR printed lines: 21,261 train / 1,202 val / 2,342 test lines |
-| Split | Writer-disjoint: no test writer appears in training |
-| Training | 40 epochs on Kaggle T4 ×2, best validation CER 3.80% |
-| Number order | `logical` (trained before the reading-order fix; see limitations) |
+| Code | `ml_pipeline/ocr/` (`train.py`, `synth_cells.py`, `recognizer.py`, `calibrate.py`); served by `backend/app/services/ocr_service.py` |
+| Training data | UNHD + PUCIT-OHUL handwriting, UrduOCR printed lines, 30,000 synthetic register cells: 47,211 train / 1,500 val / 4,192 test |
+| Split | Writer-disjoint for handwriting; synthetic cells split by 50-cell page |
+| Training | v1: 40 epochs from scratch (Kaggle T4 ×2). v2: 12 epochs fine-tuned from v1 on lines + cells, numbers in reading order; best validation CER 2.01% |
+| Rollback | v1 is kept as `checkpoints/ocr_crnn_v1.pth`; rename it to `ocr_crnn_best.pth` to switch back |
 
-**Held-out test results**
+**Held-out test results (character error; lower is better)**
 
-| Test set | Lines | Character accuracy | Word accuracy |
-|---|---|---|---|
-| PUCIT handwritten | 1,513 | 91.5% | 70.3% |
-| UNHD handwritten | 313 | 90.8% | 76.7% |
-| UrduOCR printed | 516 | 99.4% | 96.5% |
+| Test set | Lines | v1 | **v2 (in use)** | v2 word error |
+|---|---|---|---|---|
+| Synthetic register cells | 1,850 | 92% of cells misread | **0.9%** (4.3% of cells with any error) | 2.1% |
+| UrduOCR printed | 516 | 0.63% | **0.54%** | 3.4% |
+| PUCIT handwritten | 1,513 | **8.49%** | 8.85% | 30.8% |
+| UNHD handwritten | 313 | **9.20%** | 9.52% | 24.4% |
 
-**Amber flag (confidence = lowest per-letter peak probability).** Calibrated on the 2,342 test lines
-(`ocr_calibration.json`): at `OCR_MIN_CONFIDENCE = 0.95` the flag catches **95.5%** of misread lines, and 84.4%
-of flagged lines really are wrong. 0.80 caught only 85.6%.
+v2 is in use because the app reads register cells: v1 misread most numbers and fractions (`914`, `1/16` → `177`),
+the fields that matter most. The cost is about 0.3 points of character error on full handwritten sentences.
+
+**Amber flag (confidence = lowest per-letter peak probability).** Calibrated on all 4,192 test lines and cells
+(`calib_new.json`): at `OCR_MIN_CONFIDENCE = 0.95` the flag catches **95.2%** of misread lines and cells; 78.5%
+of flagged ones really are wrong, and 52% of everything is flagged (v1 flagged 88%).
 
 **Limitations**
-- Trained on full sentences. On 40 synthetic register cells it scored **47% character error**: names are mostly
-  right, but numbers and fractions (`914`, `1/16`) often fail. Every one of those cells was below 0.95, so all went
-  amber. A fine-tune on 30,000 synthetic register cells, with numbers in reading order, is running
-  (`ml_pipeline/ocr/synth_cells.py`, Kaggle `miras-ocr-cells`).
-- Multi-digit numbers were trained in writing order while the model reads right-to-left, which CTC cannot reorder.
-  Fixed for new checkpoints (`number_order: reading`).
-- No real Patwari register handwriting yet. Clerk-typed cells (`*.ocr.csv`) are the most valuable next data.
+- The register cells are printed Nastaʿlīq on synthetic aged paper, so they teach cell formats, not Patwari
+  handwriting. On handwritten sentences, about 3 in 4 lines still contain at least one error; those are flagged.
+- No real register handwriting yet. Clerk-typed cells (`*.ocr.csv` with `image,text`) are the most valuable next
+  data and plug straight into `train.py --init-weights`.
 
 ---
 
