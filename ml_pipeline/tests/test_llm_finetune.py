@@ -106,3 +106,24 @@ def test_score_counts_invented_values() -> None:
 def test_parse_reply() -> None:
     assert parse_reply('```json\n{"a": 1}\n```') == {"a": 1}
     assert parse_reply("nothing") is None
+
+
+def test_synthetic_rows_pass_validation_and_split_by_page(tmp_path):
+    from ml_pipeline.llm_finetune.prepare_dataset import normalize_answer, normalize_raw, prepare
+    from ml_pipeline.llm_finetune.synthesize_rows import synthesize
+
+    rows = synthesize(600, seed=3)
+    for row in rows:
+        normalize_raw(row["raw"])
+        assert normalize_answer(row["correct"]) == row["correct"]
+        assert row["correct"]["owner"]["name"] in row["raw"]["owner_details"]  # names copied as written, slips kept
+    path = tmp_path / "synth.jsonl"
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    report = prepare(path, tmp_path / "out", augment_copies=1)
+    assert report["rows_rejected"] == 0 and report["split_rows"]["test"] > 0
+
+    def pages(split: str) -> set[str]:
+        lines = (tmp_path / "out" / f"{split}.jsonl").read_text(encoding="utf-8").splitlines()
+        return {json.loads(x)["page"] for x in lines}
+
+    assert not pages("train") & pages("test")

@@ -32,6 +32,23 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-12 — ML / Training (Claude Code) — Launch both trainings on Kaggle + synthetic row data
+- **Status:** Partial. Both runs are committed on Kaggle (GPU T4 x2, Internet on) and waiting for a GPU.
+- **Summary:** The earlier `kaggle_train` commit failed in 27 s because it had no accelerator (no `nvidia-smi`).
+  Re-imported the notebook with GPU T4 x2 and Internet on, and lowered `TIME_LIMIT_HOURS` to 10.5 so generation, smoke
+  test and training fit Kaggle's 12 h cap. No real labelled rows exist yet, so added
+  `ml_pipeline/llm_finetune/synthesize_rows.py`. It writes rows whose labels are correct by construction, covering
+  Urdu/ASCII/Arabic digits, K-M-S formats, number words, نصف/ثلث/ربع and OCR name slips copied as written.
+  `kaggle_finetune.ipynb` mixes 4,000 synthetic rows with any real rows attached and runs the full fine-tune (2 epochs).
+  Kaggle notebooks: `hashirsakimdad/kaggle-train`, `hashirsakimdad/miras-row-parser-finetune`.
+  The Kaggle CLI is set up locally, so `kaggle kernels status|output` work.
+- **Files:** `ml_pipeline/inpainting/kaggle_train.ipynb`, `ml_pipeline/llm_finetune/{synthesize_rows.py,
+  kaggle_finetune.ipynb}`, `ml_pipeline/tests/test_llm_finetune.py`. All on branch `ml/train-run`.
+- **Tests / Verification:** `python -m pytest ml_pipeline/tests` → 60 passed; `ruff check ml_pipeline` clean.
+- **Follow-ups:** Download `pconv_unet_best.pth` and `miras-qwen2.5-3b-q4_k_m.gguf` into `checkpoints/` when the runs
+  finish. The row parser's test score is on synthetic rows: real rows are still needed. Merge `ml/train-run`, then set
+  the fine-tune notebook's `BRANCH` back to `main`.
+
 ### 2026-11-30 — Frontend Agent (Cursor) — Graphite redesign (4 screens + mock API)
 - **Status:** Done
 - **Summary:** Rebuilt `frontend/` in the Graphite design: Intake, Review, Sign-off, Records. Stack: Next.js 15, Tailwind v4 tokens, Geist + Noto Nastaliq, Phosphor icons, Zustand review store, TanStack Query, Zod schemas. Typed `lib/api.ts` returns mock JSON (ready to swap for FastAPI). Seal stays disabled until every flagged field has a decision and the confirmation checkbox is ticked. Hotkeys J/K/A/E/F on Review.
