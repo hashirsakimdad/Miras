@@ -15,7 +15,7 @@ from ml_pipeline.ocr.model import CRNN, CRNNConfig
 class CRNNRecognizer:
     def __init__(self, weights: Path, device: str = "cpu") -> None:
         ckpt = torch.load(weights, map_location=device, weights_only=False)
-        self.charset = Charset(ckpt["charset"])
+        self.charset = Charset(ckpt["charset"], ckpt.get("number_order", "logical"))
         self.model = CRNN(CRNNConfig(**ckpt["config"])).to(device).eval()
         self.model.load_state_dict(ckpt["model"])
         self.device = device

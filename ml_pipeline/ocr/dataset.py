@@ -7,7 +7,8 @@ Supported layouts (as published on Kaggle; found anywhere under the given roots)
   ``train_lines/`` / ``test_lines/`` holding ``<Num>.<ext>``.
 * **Urdu OCR data** - ``main.csv`` (``file_name``, ``text``) with images under ``urdu_ocr_data/**``.
 * **Manifest** - any ``*.ocr.csv`` with ``image,text`` columns (paths relative to the CSV). Use this for real
-  register cells once clerks have typed them.
+  register cells once clerks have typed them. Optional ``source`` (reported separately, e.g. ``synth_cells``)
+  and ``group`` (rows sharing a group stay in one split, e.g. a register page) columns.
 
 Splits keep writers apart: a UNHD writer or a PUCIT test line never appears in training, so the
 validation CER measures reading *new* handwriting, not memorised lines.
@@ -148,7 +149,8 @@ def find_manifests(root: Path | FileIndex) -> list[Sample]:
                 img = (csv_path.parent / row["image"]).resolve()
                 text = normalize_label(row.get("text", ""))
                 if img.exists() and text:
-                    out.append(Sample(img, text, "manifest", "manifest:" + img.stem))
+                    source = (row.get("source") or "manifest").strip()
+                    out.append(Sample(img, text, source, f"{source}:" + (row.get("group") or img.stem)))
     return out
 
 

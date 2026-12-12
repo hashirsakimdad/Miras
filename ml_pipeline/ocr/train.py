@@ -55,6 +55,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--max-val", type=int, default=1500, help="Validation lines scored per epoch")
     p.add_argument("--time-limit-hours", type=float, default=None)
     p.add_argument("--resume", default=None, help="'auto' or a checkpoint path")
+    p.add_argument(
+        "--init-weights",
+        type=Path,
+        default=None,
+        help="Fine-tune: start from this checkpoint's weights (fresh optimizer and schedule). Characters are matched "
+        "by name, so new ones (e.g. from register cells) get new output rows.",
+    )
     p.add_argument("--seed", type=int, default=0)
     return p.parse_args(argv)
 
@@ -63,10 +70,34 @@ def unwrap(model: nn.Module) -> CRNN:
     return model.module if isinstance(model, nn.DataParallel) else model
 
 
+def load_matching(model: CRNN, charset: Charset, ckpt: dict) -> None:
+    """Copy a checkpoint's weights into ``model``. Output rows are matched by character (index 0, the CTC blank,
+    to index 0); characters the checkpoint never had keep their fresh initialisation."""
+    own = model.state_dict()
+    for k, v in ckpt["model"].items():
+        if not k.startswith("head.") and k in own and own[k].shape == v.shape:
+            own[k] = v
+    old_index = {c: i + 1 for i, c in enumerate(ckpt["charset"])}
+    old_w, old_b = ckpt["model"]["head.weight"], ckpt["model"]["head.bias"]
+    pairs = [(0, 0)] + [(i, old_index[c]) for i, c in enumerate(charset.chars) if i and c in old_index]
+    for new_i, old_i in pairs:
+        own["head.weight"][new_i] = old_w[old_i]
+        own["head.bias"][new_i] = old_b[old_i]
+    model.load_state_dict(own)
+    print(f"  copied {len(pairs)} of {len(charset)} output rows from the checkpoint", flush=True)
+
+
 def save(path: Path, model: nn.Module, charset: Charset, extra: dict | None = None) -> None:
     m = unwrap(model)
     torch.save(
-        {"model": m.state_dict(), "config": config_dict(m.cfg), "charset": charset.chars[1:], **(extra or {})}, path
+        {
+            "model": m.state_dict(),
+            "config": config_dict(m.cfg),
+            "charset": charset.chars[1:],
+            "number_order": charset.number_order,
+            **(extra or {}),
+        },
+        path,
     )
 
 
@@ -119,14 +150,25 @@ def main(argv: list[str] | None = None) -> None:
     elif args.resume and args.resume != "auto":
         resume_path = Path(args.resume)
     state = torch.load(resume_path, map_location="cpu", weights_only=False) if resume_path else None
-    charset = Charset(state["charset"]) if state else Charset.from_texts(s.text for s in train_s)
+    charset = (
+        Charset(state["charset"], state.get("number_order", "logical"))
+        if state
+        else Charset.from_texts(s.text for s in train_s)
+    )
     print("charset:", len(charset) - 1, "characters", flush=True)
 
     loader_kw = {"batch_size": args.batch_size, "num_workers": args.workers, "collate_fn": collate}
     train_dl = DataLoader(LineDataset(train_s, charset, train=True), shuffle=True, drop_last=True, **loader_kw)
     val_dl = DataLoader(LineDataset(val_s, charset), **loader_kw)
 
+    init = None
+    if args.init_weights and not state:
+        init = torch.load(args.init_weights, map_location="cpu", weights_only=False)
+        charset = Charset([*init["charset"], *charset.chars[1:]], number_order="reading")
+        print(f"fine-tuning from {args.init_weights}; charset now {len(charset) - 1} characters", flush=True)
     model: nn.Module = CRNN(CRNNConfig(num_classes=len(charset))).to(device)
+    if init is not None:
+        load_matching(unwrap(model), charset, init)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps = args.epochs * max(len(train_dl), 1)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=steps, pct_start=0.1)

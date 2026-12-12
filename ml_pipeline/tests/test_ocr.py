@@ -208,3 +208,45 @@ def test_calibration_sweep_picks_lowest_threshold_meeting_recall():
     assert by_t[0.9]["error_recall"] == 1.0 and by_t[0.9]["missed_errors"] == 0
     assert by_t[0.65]["missed_errors"] == 1
     assert by_t[0.9]["flagged_fraction"] == pytest.approx(4 / 8)
+
+
+def test_number_runs_are_targeted_in_reading_order_and_decoded_back():
+    from ml_pipeline.ocr.charset import to_reading_order
+
+    assert to_reading_order("کھیوٹ 45/2 رقبہ 2-5-0") == "کھیوٹ 2/54 رقبہ 0-5-2"
+    assert to_reading_order(to_reading_order("حصہ 3/8")) == "حصہ 3/8"
+    cs = Charset.from_texts(["حصہ 3/8 12"] * 2)
+    enc = cs.encode("حصہ 3/8")
+    assert [cs.chars[i] for i in enc][-3:] == ["8", "/", "3"]  # a right-to-left reading meets 8 first
+    assert cs.decode_greedy([x for i in enc for x in (i, 0)]) == "حصہ 3/8"
+    old = Charset(cs.chars[1:], number_order="logical")  # checkpoints from before keep their decoding
+    assert [old.chars[i] for i in old.encode("حصہ 3/8")][-3:] == ["3", "/", "8"]
+
+
+def test_synthetic_cells_make_a_manifest_with_their_own_source(tmp_path):
+    from ml_pipeline.ocr.synth_cells import REPO_FONT, SOURCE, generate
+
+    if not REPO_FONT.exists():
+        pytest.skip("repo Nastaliq font missing")
+    manifest = generate(6, tmp_path / "cells", [str(REPO_FONT)], seed=3)
+    rows = list(csv.DictReader(open(manifest, encoding="utf-8")))
+    assert len(rows) == 6 and all(r["text"] == normalize_label(r["text"]) for r in rows)
+    samples = collect_samples([tmp_path / "cells"])
+    assert len(samples) == 6 and {s.source for s in samples} == {SOURCE}
+    assert {s.group for s in samples} == {f"{SOURCE}:page_00000"}  # one synthetic page stays in one split
+    img = cv2.imread(str(samples[0].path), cv2.IMREAD_GRAYSCALE)
+    assert img is not None and img.ndim == 2 and img.shape[0] >= 30
+
+
+def test_init_weights_copies_rows_by_character():
+    from ml_pipeline.ocr.train import load_matching
+
+    old_cs = Charset(["ا", "ب", "1"])
+    old = CRNN(CRNNConfig(num_classes=len(old_cs)))
+    ckpt = {"model": old.state_dict(), "charset": old_cs.chars[1:]}
+    new_cs = Charset(["ا", "ب", "1", "/", "-"])
+    new = CRNN(CRNNConfig(num_classes=len(new_cs)))
+    load_matching(new, new_cs, ckpt)
+    for ch in ("<blank>", "ا", "ب", "1"):
+        assert torch.equal(new.head.weight[new_cs.index[ch]], old.head.weight[old_cs.index[ch]])
+    assert torch.equal(new.cnn[0].weight, old.cnn[0].weight)
