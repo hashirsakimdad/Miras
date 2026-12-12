@@ -77,3 +77,22 @@ def test_generation_is_deterministic_and_saves_files(tmp_path: Path) -> None:
     np.testing.assert_array_equal(first, second)
     mask = cv2.imread(str(tmp_path / "mask" / "000003.png"), cv2.IMREAD_GRAYSCALE)
     assert set(np.unique(mask)) <= {0, 255}
+
+
+def test_real_line_images_are_stacked_into_a_full_tile(tmp_path: Path) -> None:
+    from ml_pipeline.dataset_gen.synthesize_degradation import crop_clean_image
+
+    # Fake handwritten line scans: grey paper (200), dark strokes (40), short and wide like UNHD / PUCIT lines.
+    paths = []
+    for i in range(3):
+        line = np.full((70, 900), 200, dtype=np.uint8)
+        cv2.putText(line, "line text " * 6, (5, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 40, 3)
+        path = tmp_path / f"line_{i}.png"
+        cv2.imwrite(str(path), line)
+        paths.append(str(path))
+    tile = crop_clean_image(np.random.default_rng(0), paths)
+    assert tile.shape == (256, 256) and tile.dtype == np.uint8
+    assert set(np.unique(tile)) <= {0, 255}  # grey scanner paper became pure white, strokes pure black
+    ink_rows = np.where((tile == 0).any(axis=1))[0]
+    assert ink_rows.max() - ink_rows.min() > 128  # several lines stacked, not one strip in the middle
+    assert 0.02 < float(np.mean(tile == 0)) < 0.5

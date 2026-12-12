@@ -204,18 +204,52 @@ def render_text_tile(rng: np.random.Generator, font_paths: Sequence[str], size: 
     return np.asarray(canvas, dtype=np.uint8)
 
 
+def _load_clean_ink(path: str) -> np.ndarray | None:
+    """Real scan -> black ink on pure white (Otsu), so scanner grey and paper tone never count as ink."""
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None or image.size == 0:
+        return None
+    _, ink = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if np.mean(ink == 0) > 0.5:  # white text on dark background
+        ink = 255 - ink
+    return ink
+
+
 def crop_clean_image(rng: np.random.Generator, clean_paths: Sequence[str], size: int = TILE_SIZE) -> np.ndarray:
-    """Random tile from a real clean Urdu page/line image, padded with paper white."""
-    image = cv2.imread(str(rng.choice(list(clean_paths))), cv2.IMREAD_GRAYSCALE)
-    if image is None:
-        return np.full((size, size), 255, dtype=np.uint8)
-    h, w = image.shape
-    y = int(rng.integers(0, max(1, h - size + 1)))
-    x = int(rng.integers(0, max(1, w - size + 1)))
-    crop = image[y : y + size, x : x + size]
+    """A tile built from real clean Urdu images (handwritten lines such as UNHD / PUCIT, or pages).
+
+    Line images are much shorter than a tile, so several random lines are stacked top to bottom like a register
+    page, each scaled to a 45-95 px line height. Taller images (pages) are randomly cropped instead.
+    """
+    paths = list(clean_paths)
     tile = np.full((size, size), 255, dtype=np.uint8)
-    oy, ox = (size - crop.shape[0]) // 2, (size - crop.shape[1]) // 2
-    tile[oy : oy + crop.shape[0], ox : ox + crop.shape[1]] = crop
+    y = int(rng.integers(0, 16))
+    for _ in range(12):
+        if y >= size - 20:
+            break
+        ink = _load_clean_ink(rng.choice(paths))
+        if ink is None:
+            continue
+        h, w = ink.shape
+        if h >= size:  # a page or block: random crop, done
+            cy, cx = int(rng.integers(0, h - size + 1)), int(rng.integers(0, max(1, w - size + 1)))
+            crop = ink[cy : cy + size, cx : cx + size]
+            tile[: crop.shape[0], : crop.shape[1]] = crop
+            return tile
+        target_h = int(rng.integers(45, 96))
+        scale = target_h / h
+        line = cv2.resize(ink, (max(1, int(w * scale)), target_h), interpolation=cv2.INTER_AREA)
+        line = np.where(line < 128, 0, 255).astype(np.uint8)
+        lw = line.shape[1]
+        if lw > size:
+            cx = int(rng.integers(0, lw - size + 1))
+            line, x = line[:, cx : cx + size], 0
+        else:
+            x = int(rng.integers(0, size - lw + 1))
+        rows = min(target_h, size - y)
+        region = tile[y : y + rows, x : x + line.shape[1]]
+        np.minimum(region, line[:rows], out=region)
+        y += target_h + int(rng.integers(2, 18))
     return tile
 
 
