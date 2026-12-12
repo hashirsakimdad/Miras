@@ -57,9 +57,13 @@ class VGG16Features(nn.Module):
 
 
 def gram_matrix(features: torch.Tensor) -> torch.Tensor:
+    """Feature correlations, always in float32. Under mixed precision autocast would run the ``bmm`` in fp16, whose
+    sum over ``h*w`` (16k terms at 128x128) overflows fp16's 65504 to inf, the style loss to nan, and the grad scaler
+    then skips every step, so the model never trains. Autocast is switched off here for that reason."""
     b, c, h, w = features.shape
-    flat = features.reshape(b, c, h * w).float()
-    return torch.bmm(flat, flat.transpose(1, 2)) / (c * h * w)
+    with torch.autocast(device_type=features.device.type, enabled=False):
+        flat = features.reshape(b, c, h * w).float()
+        return torch.bmm(flat, flat.transpose(1, 2)) / (c * h * w)
 
 
 def total_variation(image: torch.Tensor, region: torch.Tensor) -> torch.Tensor:

@@ -199,13 +199,21 @@ def train(args: argparse.Namespace) -> dict:
         lr = args.finetune_lr if finetune else args.lr
         set_lr(optimizer, lr)
         model.train()
-        epoch_start, running, steps = time.time(), 0.0, 0
+        epoch_start, running, steps, skipped = time.time(), 0.0, 0, 0
 
         for step, batch in enumerate(train_loader, 1):
             x, hole, target = (batch[k].to(device, non_blocking=True) for k in ("input", "hole", "target"))
             with torch.autocast(device_type=device.type, enabled=amp):
                 output = model(x, hole)
                 losses = criterion(output, target, hole)
+            if not torch.isfinite(losses["total"]):
+                # A non-finite loss makes the grad scaler skip the step silently; never let a whole run do that.
+                skipped += 1
+                bad = ", ".join(f"{k}={v.item():.3g}" for k, v in losses.items() if not torch.isfinite(v))
+                print(f"epoch {epoch} step {step}: non-finite loss ({bad}), batch skipped", flush=True)
+                if skipped > max(10, len(train_loader) // 50):
+                    raise SystemExit(f"{skipped} non-finite losses in epoch {epoch}: stopping instead of not training")
+                continue
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(losses["total"]).backward()
             scaler.step(optimizer)
