@@ -47,7 +47,9 @@ class Settings(BaseSettings):
     # else "none" (clerk types every cell). Force one with "crnn", "paddleocr" or "none".
     ocr_engine: str = "auto"
     ocr_weights_path: Path | None = REPO_ROOT / "checkpoints" / "ocr_crnn_best.pth"
-    ocr_min_confidence: float = 0.80
+    # Cells read below this confidence go amber for the clerk. 0.95 is from ml_pipeline/ocr/calibrate.py on
+    # 2,342 held-out lines: it catches 95.5% of misread lines (0.80 caught only 85.6%). Re-run it after retraining.
+    ocr_min_confidence: float = 0.95
 
     local_store_dir: Path = REPO_ROOT / "data" / "store"
     cors_origins: list[str] = ["http://localhost:3000"]
