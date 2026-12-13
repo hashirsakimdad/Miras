@@ -92,3 +92,25 @@ def test_large_tear_lockout() -> None:
     small[200:240, 200:240] = 1
     assert not requires_manual_entry(small)
     assert abs(mask_ratio(small) - 2 * 1600 / 256**2) < 1e-9
+
+
+def _page_with_fold_shadow() -> np.ndarray:
+    """Strokes on paper whose right edge darkens gradually into a book-fold shadow."""
+    page = _page_with_strokes().astype(np.float32)
+    x = np.arange(256, dtype=np.float32)
+    shade = 1.0 - 0.85 * np.clip((x - 150) / 106, 0, 1) ** 1.5  # paper falls from 255 to ~40 over 106 px
+    return (page * shade[None, :]).astype(np.uint8)
+
+
+def test_soft_fold_shadow_is_not_damage() -> None:
+    page = _page_with_fold_shadow()
+    assert extract_damage_mask(page, stroke_width=3.0).sum() == 0
+    assert extract_damage_mask(page, stroke_width=3.0, min_edge_contrast=0).sum() > 1000  # caught before the fix
+
+
+def test_sharp_blot_on_a_shadowed_page_is_still_masked() -> None:
+    page = _page_with_fold_shadow()
+    cv2.circle(page, (90, 128), 25, 0, -1)
+    mask = extract_damage_mask(page, stroke_width=3.0)
+    assert mask[128, 90] == 1
+    assert mask[:, 200:].sum() == 0
