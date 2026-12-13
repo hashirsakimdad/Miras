@@ -127,9 +127,28 @@ def detect_grid(binary: np.ndarray, min_fraction: float = LINE_FRACTION) -> tupl
     horiz = cv2.morphologyEx(horiz, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, w // 15), 1)))
     vert = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, h // 20))))
     vert = cv2.morphologyEx(vert, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, h // 15))))
-    ys = _line_positions(horiz, axis=1, min_fraction=min_fraction)
-    xs = _line_positions(vert, axis=0, min_fraction=min_fraction)
-    return _drop_close(ys), _drop_close(xs)
+    ys = _drop_close(_line_positions(horiz, axis=1, min_fraction=min_fraction))
+    xs = _drop_close(_line_positions(vert, axis=0, min_fraction=min_fraction))
+    return _table_lines(ys, xs, horiz, vert)
+
+
+def _table_lines(
+    ys: list[int], xs: list[int], horiz: np.ndarray, vert: np.ndarray, reach: int = 4
+) -> tuple[list[int], list[int]]:
+    """Keep the lines that form the table: rules cross each other, while the edges of a cropped photo (or a
+    page border outside the table) only meet at corners. A stray edge line made an extra row or column and
+    shifted every field by one. Verticals must cross >= 3 horizontals, then horizontals >= 2 kept verticals;
+    if that leaves too little (a tiny table), the lines are returned unfiltered."""
+
+    def crosses(y: int, x: int) -> bool:
+        y0, y1, x0, x1 = max(0, y - reach), y + reach + 1, max(0, x - reach), x + reach + 1
+        return bool(horiz[y0:y1, x0:x1].any() and vert[y0:y1, x0:x1].any())
+
+    keep_x = [x for x in xs if sum(crosses(y, x) for y in ys) >= 3]
+    keep_y = [y for y in ys if sum(crosses(y, x) for x in keep_x) >= 2]
+    if len(keep_x) < 2 or len(keep_y) < 2:
+        return ys, xs
+    return keep_y, keep_x
 
 
 def _drop_close(positions: list[int], min_gap: int = MIN_CELL_PX) -> list[int]:

@@ -61,6 +61,22 @@ def test_blank_band_above_the_table_is_not_taken_as_the_header() -> None:
     assert [r.khewat_no for r in rows] == ["7", "7"]  # header skipped, both data rows kept
 
 
+def test_crop_edges_around_the_table_are_not_rows_or_columns() -> None:
+    art = RestorationService(None).process(make_page(None))
+
+    def frame(a: np.ndarray, fill: int, edge: int | None) -> np.ndarray:
+        out = np.pad(a, 40, constant_values=fill)  # blank margin around the table
+        if edge is not None:
+            out[:3, :] = out[-3:, :] = out[:, :3] = out[:, -3:] = edge  # dark edges of the cropped photo
+        return out
+
+    restored = frame(art.restored, 255, 0)
+    ys, xs = detect_grid(restored)
+    assert len(ys) == 4 and len(xs) == 6  # the table's own rules only
+    rows = TableExtractor(WidthOCR()).extract(restored, frame(art.mask, 0, None), frame(art.unrestored, 0, None)).rows
+    assert [(r.khewat_no, r.owner_details) for r in rows] == [("7", "احمد ولد علی")] * 2
+
+
 def test_null_ocr_flags_every_cell_low_confidence() -> None:
     art = RestorationService(None).process(make_page(None))
     rows = TableExtractor(NullOCREngine()).extract(art.restored, art.mask, art.unrestored).rows
