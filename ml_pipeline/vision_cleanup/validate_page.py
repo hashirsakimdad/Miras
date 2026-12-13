@@ -54,6 +54,7 @@ def main() -> None:
 
     h = min(result.normalized.shape[0], 720)
     scale = h / result.normalized.shape[0]
+
     def resize(img: np.ndarray) -> np.ndarray:
         return cv2.resize(img, (int(img.shape[1] * scale), h), interpolation=cv2.INTER_AREA)
 

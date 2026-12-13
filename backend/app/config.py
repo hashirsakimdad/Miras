@@ -38,14 +38,20 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     groq_model: str = "llama-3.3-70b-versatile"
 
-    # Inpainting model (optional: without weights damaged regions are not reconstructed, they are locked out).
-    model_weights_path: Path | None = None
+    # Inpainting model (PConv U-Net, ml_pipeline/inpainting). Used when the file exists; without it damaged regions are
+    # not reconstructed, they are locked out for manual entry. Restored pixels only ever fill the damage mask.
+    model_weights_path: Path | None = REPO_ROOT / "checkpoints" / "pconv_unet_best.pth"
     device: str = "cpu"
     max_mask_ratio: float = 0.35
 
-    # OCR: "auto" uses PaddleOCR if installed, otherwise "none" (clerk types every cell).
+    # OCR: "auto" uses our handwritten-Urdu CRNN when ocr_weights_path exists, else PaddleOCR if installed,
+    # else "none" (clerk types every cell). Force one with "crnn", "paddleocr" or "none".
     ocr_engine: str = "auto"
-    ocr_min_confidence: float = 0.80
+    ocr_weights_path: Path | None = REPO_ROOT / "checkpoints" / "ocr_crnn_best.pth"
+    # Cells read below this confidence go amber for the clerk. 0.95 is from ml_pipeline/ocr/calibrate.py on 4,192
+    # held-out lines and register cells (model v2, fine-tuned on cells): it catches 95.2% of misread lines and
+    # cells (0.80 caught 83.9%). Re-run calibrate.py after every retraining.
+    ocr_min_confidence: float = 0.95
 
     local_store_dir: Path = REPO_ROOT / "data" / "store"
     cors_origins: list[str] = ["http://localhost:3000"]

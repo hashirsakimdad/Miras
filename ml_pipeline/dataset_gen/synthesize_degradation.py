@@ -32,11 +32,56 @@ TILE_SIZE = 256
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 
 URDU_WORDS = [
-    "محمد", "احمد", "علی", "حسین", "اسلم", "اکرم", "غلام", "رسول", "نواز", "بشیر",
-    "نذیر", "رشید", "خان", "بی بی", "فاطمہ", "زینب", "عبداللہ", "شریف", "یوسف", "حنیف",
-    "ولد", "بنت", "زوجہ", "قوم", "ساکن", "موضع", "خسرہ", "کھیوٹ", "کھتونی", "انتقال",
-    "وراثت", "حصہ", "کنال", "مرلہ", "سرسائی", "جمع بندی", "مالک", "مزارع", "رقبہ", "نمبر",
-    "بقدر", "تحصیل", "ضلع", "پٹواری", "حلقہ", "جٹ", "آرائیں", "راجپوت", "اعوان", "گجر",
+    "محمد",
+    "احمد",
+    "علی",
+    "حسین",
+    "اسلم",
+    "اکرم",
+    "غلام",
+    "رسول",
+    "نواز",
+    "بشیر",
+    "نذیر",
+    "رشید",
+    "خان",
+    "بی بی",
+    "فاطمہ",
+    "زینب",
+    "عبداللہ",
+    "شریف",
+    "یوسف",
+    "حنیف",
+    "ولد",
+    "بنت",
+    "زوجہ",
+    "قوم",
+    "ساکن",
+    "موضع",
+    "خسرہ",
+    "کھیوٹ",
+    "کھتونی",
+    "انتقال",
+    "وراثت",
+    "حصہ",
+    "کنال",
+    "مرلہ",
+    "سرسائی",
+    "جمع بندی",
+    "مالک",
+    "مزارع",
+    "رقبہ",
+    "نمبر",
+    "بقدر",
+    "تحصیل",
+    "ضلع",
+    "پٹواری",
+    "حلقہ",
+    "جٹ",
+    "آرائیں",
+    "راجپوت",
+    "اعوان",
+    "گجر",
 ]
 URDU_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 SHARE_FRACTIONS = ["1/2", "1/3", "1/4", "1/6", "1/8", "3/8", "2/3", "3/4", "5/12"]
@@ -106,9 +151,7 @@ def perlin_noise(shape: tuple[int, int], res: tuple[int, int], rng: np.random.Ge
     return top * (1 - v) + bottom * v
 
 
-def fractal_noise(
-    shape: tuple[int, int], base_res: int, octaves: int, rng: np.random.Generator
-) -> np.ndarray:
+def fractal_noise(shape: tuple[int, int], base_res: int, octaves: int, rng: np.random.Generator) -> np.ndarray:
     noise = np.zeros(shape, dtype=np.float64)
     amplitude, total = 1.0, 0.0
     for octave in range(octaves):
@@ -175,8 +218,12 @@ def _height_per_point(path: str) -> float:
     return (bottom - top) / 100.0
 
 
-def render_text_tile(rng: np.random.Generator, font_paths: Sequence[str], size: int = TILE_SIZE,
-                     text_height_range: tuple[int, int] = TEXT_HEIGHT_RANGE) -> np.ndarray:
+def render_text_tile(
+    rng: np.random.Generator,
+    font_paths: Sequence[str],
+    size: int = TILE_SIZE,
+    text_height_range: tuple[int, int] = TEXT_HEIGHT_RANGE,
+) -> np.ndarray:
     """Anti-aliased grayscale Urdu tile (0 ink / 255 paper) with optional Jamabandi rules."""
     canvas = Image.new("L", (size, size), 255)
     draw = ImageDraw.Draw(canvas)
@@ -204,18 +251,52 @@ def render_text_tile(rng: np.random.Generator, font_paths: Sequence[str], size: 
     return np.asarray(canvas, dtype=np.uint8)
 
 
+def _load_clean_ink(path: str) -> np.ndarray | None:
+    """Real scan -> black ink on pure white (Otsu), so scanner grey and paper tone never count as ink."""
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None or image.size == 0:
+        return None
+    _, ink = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if np.mean(ink == 0) > 0.5:  # white text on dark background
+        ink = 255 - ink
+    return ink
+
+
 def crop_clean_image(rng: np.random.Generator, clean_paths: Sequence[str], size: int = TILE_SIZE) -> np.ndarray:
-    """Random tile from a real clean Urdu page/line image, padded with paper white."""
-    image = cv2.imread(str(rng.choice(list(clean_paths))), cv2.IMREAD_GRAYSCALE)
-    if image is None:
-        return np.full((size, size), 255, dtype=np.uint8)
-    h, w = image.shape
-    y = int(rng.integers(0, max(1, h - size + 1)))
-    x = int(rng.integers(0, max(1, w - size + 1)))
-    crop = image[y : y + size, x : x + size]
+    """A tile built from real clean Urdu images (handwritten lines such as UNHD / PUCIT, or pages).
+
+    Line images are much shorter than a tile, so several random lines are stacked top to bottom like a register
+    page, each scaled to a 45-95 px line height. Taller images (pages) are randomly cropped instead.
+    """
+    paths = list(clean_paths)
     tile = np.full((size, size), 255, dtype=np.uint8)
-    oy, ox = (size - crop.shape[0]) // 2, (size - crop.shape[1]) // 2
-    tile[oy : oy + crop.shape[0], ox : ox + crop.shape[1]] = crop
+    y = int(rng.integers(0, 16))
+    for _ in range(12):
+        if y >= size - 20:
+            break
+        ink = _load_clean_ink(rng.choice(paths))
+        if ink is None:
+            continue
+        h, w = ink.shape
+        if h >= size:  # a page or block: random crop, done
+            cy, cx = int(rng.integers(0, h - size + 1)), int(rng.integers(0, max(1, w - size + 1)))
+            crop = ink[cy : cy + size, cx : cx + size]
+            tile[: crop.shape[0], : crop.shape[1]] = crop
+            return tile
+        target_h = int(rng.integers(45, 96))
+        scale = target_h / h
+        line = cv2.resize(ink, (max(1, int(w * scale)), target_h), interpolation=cv2.INTER_AREA)
+        line = np.where(line < 128, 0, 255).astype(np.uint8)
+        lw = line.shape[1]
+        if lw > size:
+            cx = int(rng.integers(0, lw - size + 1))
+            line, x = line[:, cx : cx + size], 0
+        else:
+            x = int(rng.integers(0, size - lw + 1))
+        rows = min(target_h, size - y)
+        region = tile[y : y + rows, x : x + line.shape[1]]
+        np.minimum(region, line[:rows], out=region)
+        y += target_h + int(rng.integers(2, 18))
     return tile
 
 
@@ -268,8 +349,9 @@ def apply_stains(page: np.ndarray, rng: np.random.Generator) -> np.ndarray:
         region = soft_region(rng, size, rng.uniform(0.05, 0.35))
         ring = np.clip(cv2.Laplacian(region, cv2.CV_64F, ksize=5) * -0.5, 0, 1)
         strength = rng.uniform(0.15, 0.45)
-        stained = cv2.addWeighted(page, 1 - strength, np.broadcast_to(stain_color, page.shape).astype(np.float64),
-                                  strength, 0)
+        stained = cv2.addWeighted(
+            page, 1 - strength, np.broadcast_to(stain_color, page.shape).astype(np.float64), strength, 0
+        )
         weight = np.clip(region + ring, 0, 1)[..., None]
         page = page * (1 - weight) + stained * weight
     return page
@@ -366,16 +448,21 @@ def make_triplet(rng: np.random.Generator, config: SynthConfig) -> Triplet:
         clean_gray = render_text_tile(rng, config.font_paths, size, config.text_height_range)
     clean = binarize_ground_truth(clean_gray)
 
-    ink_color = rng.choice([
-        np.array([45.0, 55.0, 75.0]),
-        np.array([70.0, 40.0, 30.0]),
-        np.array([30.0, 30.0, 35.0]),
-    ]) + rng.normal(0, 6, 3)
+    ink_color = rng.choice(
+        [
+            np.array([45.0, 55.0, 75.0]),
+            np.array([70.0, 40.0, 30.0]),
+            np.array([30.0, 30.0, 35.0]),
+        ]
+    ) + rng.normal(0, 6, 3)
 
     page = aged_paper(rng, size, config.texture_paths)
     if rng.random() < 0.4:
-        ghost = np.fliplr(render_text_tile(rng, config.font_paths, size, config.text_height_range)) \
-            if config.font_paths else np.fliplr(clean_gray)
+        ghost = (
+            np.fliplr(render_text_tile(rng, config.font_paths, size, config.text_height_range))
+            if config.font_paths
+            else np.fliplr(clean_gray)
+        )
         ghost_alpha = cv2.GaussianBlur((255.0 - ghost) / 255.0, (0, 0), 1.5) * rng.uniform(0.08, 0.22)
         page = composite_ink(page, ghost_alpha, ink_color)
 
@@ -426,8 +513,10 @@ def main() -> None:
     fonts = tuple(discover_urdu_fonts(args.font))
     clean_paths = list_images(args.clean_dir)
     if not fonts and not clean_paths:
-        raise SystemExit("No Urdu font found. Pass --font <Nastaliq.ttf>, set MIRAS_URDU_FONT, "
-                         "drop fonts in ml_pipeline/assets/fonts/, or use --clean-dir.")
+        raise SystemExit(
+            "No Urdu font found. Pass --font <Nastaliq.ttf>, set MIRAS_URDU_FONT, "
+            "drop fonts in ml_pipeline/assets/fonts/, or use --clean-dir."
+        )
 
     config = SynthConfig(
         out_dir=args.out_dir,
@@ -449,8 +538,11 @@ def main() -> None:
         ratios = [worker(i) for i in range(args.num_samples)]
 
     manifest = {
-        **{k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(config).items()
-           if k not in {"clean_paths", "texture_paths"}},
+        **{
+            k: (str(v) if isinstance(v, Path) else v)
+            for k, v in asdict(config).items()
+            if k not in {"clean_paths", "texture_paths"}
+        },
         "num_samples": args.num_samples,
         "num_clean_images": len(clean_paths),
         "num_textures": len(config.texture_paths),

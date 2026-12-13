@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 import cv2
@@ -68,7 +69,35 @@ class PaddleOCREngine:
         return text, conf
 
 
-def make_ocr_engine(kind: str = "auto") -> OCREngine:
+class CRNNEngine:
+    """Miras' own handwritten-Urdu line recogniser (``ml_pipeline/ocr``): UNHD, PUCIT-OHUL, Urdu OCR lines.
+
+    Confidence is the weakest character's probability, so a single doubtful letter sends the cell to the clerk.
+    """
+
+    name = "crnn"
+
+    def __init__(self, weights: Path, device: str = "cpu") -> None:
+        from ml_pipeline.ocr.recognizer import CRNNRecognizer
+
+        self._rec = CRNNRecognizer(weights, device=device)
+
+    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+        return self._rec.read(cell_gray)
+
+
+def make_ocr_engine(kind: str = "auto", crnn_weights: Path | None = None, device: str = "cpu") -> OCREngine:
+    """``auto``: our CRNN when its weights exist, else PaddleOCR if installed, else manual entry."""
+    if kind in ("auto", "crnn"):
+        if crnn_weights is not None and Path(crnn_weights).exists():
+            try:
+                return CRNNEngine(Path(crnn_weights), device=device)
+            except Exception as exc:
+                if kind == "crnn":
+                    raise
+                log.warning("CRNN OCR failed to load (%s); trying PaddleOCR", exc)
+        elif kind == "crnn":
+            raise FileNotFoundError(f"OCR_WEIGHTS_PATH not found: {crnn_weights}")
     if kind in ("auto", "paddleocr"):
         try:
             return PaddleOCREngine()

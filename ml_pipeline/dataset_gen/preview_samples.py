@@ -40,8 +40,9 @@ def main() -> None:
 
         gray = [truth.astype(np.uint8) * 255, detected.astype(np.uint8) * 255, binary, clean]
         panels = [degraded] + [cv2.cvtColor(p, cv2.COLOR_GRAY2BGR) for p in gray]
-        rows.append(np.hstack([cv2.copyMakeBorder(p, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=(0, 0, 200))
-                               for p in panels]))
+        rows.append(
+            np.hstack([cv2.copyMakeBorder(p, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=(0, 0, 200)) for p in panels])
+        )
 
     if not rows:
         raise SystemExit(f"No samples found in {args.data_dir / 'degraded'}")

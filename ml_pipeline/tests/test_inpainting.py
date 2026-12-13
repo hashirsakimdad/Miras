@@ -168,3 +168,16 @@ def test_large_tear_tile_is_locked_not_guessed() -> None:
     assert result.locked_tiles == [(0, 0)]
     assert result.reconstructed.sum() == 0
     np.testing.assert_array_equal(result.restored, original_binary)  # nothing invented
+
+
+def test_gram_matrix_stays_finite_under_fp16_autocast():
+    from ml_pipeline.inpainting.losses import gram_matrix
+
+    feats = torch.full((1, 4, 128, 128), 10.0)  # raw sum 1.6M per entry: inf in fp16
+    try:
+        with torch.autocast(device_type="cpu", dtype=torch.float16):
+            g = gram_matrix(feats)
+    except RuntimeError:
+        pytest.skip("CPU fp16 autocast unsupported in this torch build")
+    assert g.dtype == torch.float32 and torch.isfinite(g).all()
+    assert torch.allclose(g, torch.full_like(g, 25.0))  # 10*10*16384 / (4*16384)
