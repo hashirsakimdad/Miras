@@ -12,7 +12,7 @@ import sys
 import tarfile
 import urllib.request
 
-REPO, BRANCH = "https://github.com/hashirsakimdad/Miras.git", "ml/train-run"
+REPO, BRANCH = "https://github.com/hashirsakimdad/Miras.git", "main"
 NUM_SAMPLES, DATA_DIR, REAL_DIR = 15000, "/tmp/miras/processed", "/tmp/miras/real_lines"
 
 
