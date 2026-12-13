@@ -81,10 +81,30 @@ clerk would give the first honest measurement.
 | Code | `ml_pipeline/inpainting/`; served by `backend/app/services/inference.py` with the pixel lock |
 | Training data | 15,000 256×256 triplets: real UNHD / PUCIT handwriting and Noto Nastaliq text, synthetic stains, fading, holes and tears |
 
-**Status: training (Kaggle `kaggle_train` v5).** The first run (v3) never trained: the style loss's Gram matrix
-overflowed fp16 under mixed precision, every loss was NaN and the grad scaler skipped every step. Fixed in
-`losses.py` (Gram in float32) with a guard in `train.py` that stops a run instead of silently skipping steps.
+Trained 22 epochs on Kaggle T4 ×2 (`kaggle_train` v5, 8.9 h after 2.5 h of data generation; batch 16, lr 2e-4,
+mixed precision). The best checkpoint is chosen by validation PSNR (740 held-out tiles):
 
-Results to fill in when it finishes: validation PSNR / SSIM / hole-ink F1; OCR character error on damaged held-out
-lines for raw vs cleaned vs restored (`benchmark_ocr.py --engine crnn`, `make_damaged_lines.py`); pixel-lock check
-(pixels changed outside the mask must be 0).
+| Epoch | Val loss | PSNR | SSIM | Hole-ink F1 |
+|---|---|---|---|---|
+| 0 | 8.23 | 22.69 dB | 0.942 | 0.053 |
+| 10 | 4.27 | 23.90 dB | 0.945 | 0.122 |
+| **20 (in use)** | 4.61 | **24.46 dB** | **0.947** | 0.113 |
+| best F1 (19) | 4.84 | 23.77 dB | 0.946 | 0.135 |
+
+**Pixel lock verified.** On this laptop's CPU a damaged register line restores in about 1 s and 0 pixels outside the
+damage mask differ from the cleaned page. Every pixel the model draws is inside the mask, and the UI shows it amber.
+
+**Limitations**
+- Stroke reconstruction is weak: hole-ink F1 about 0.12 means only a small share of missing ink is redrawn correctly.
+  The model is good at clearing stains and filling holes with paper, not at inventing lost Nastaʿlīq strokes, which
+  is the safe direction: missing strokes stay missing and amber rather than being guessed.
+- 22 epochs is short (the paper trains much longer, with a second stage that freezes encoder BatchNorm).
+  `kaggle_jobs/inpaint_data.py` now builds the 15,000 triplets once (`processed.tar`, 1.85 GB, also adds NUST-UHWR
+  writers); attach it with `--resume` to train ~30 more epochs per session.
+- An earlier run (v3) never trained: the style loss's Gram matrix overflowed fp16, every loss was NaN and the grad
+  scaler skipped every step. Fixed in `losses.py` (Gram in float32), with a guard in `train.py`.
+- The OCR test lines' clean images were among the real handwriting used to make inpainting tiles, so the
+  raw / cleaned / restored benchmark below is slightly optimistic for "restored". Exclude the OCR test split from
+  inpainting data in the next run.
+
+**OCR benchmark on damaged held-out lines** (`miras-restore-benchmark`): _pending_.

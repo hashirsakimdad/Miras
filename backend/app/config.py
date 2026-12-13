@@ -38,8 +38,9 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     groq_model: str = "llama-3.3-70b-versatile"
 
-    # Inpainting model (optional: without weights damaged regions are not reconstructed, they are locked out).
-    model_weights_path: Path | None = None
+    # Inpainting model (PConv U-Net, ml_pipeline/inpainting). Used when the file exists; without it damaged regions are
+    # not reconstructed, they are locked out for manual entry. Restored pixels only ever fill the damage mask.
+    model_weights_path: Path | None = REPO_ROOT / "checkpoints" / "pconv_unet_best.pth"
     device: str = "cpu"
     max_mask_ratio: float = 0.35
 
