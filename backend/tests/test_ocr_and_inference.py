@@ -47,6 +47,20 @@ def test_no_model_marks_damaged_cell_illegible() -> None:
     assert set(damaged.cells) == {"khewat_no", "khatooni_no", "owner_details", "share_fraction", "land_area"}
 
 
+def test_blank_band_above_the_table_is_not_taken_as_the_header() -> None:
+    art = RestorationService(None).process(make_page(None))
+    w = art.restored.shape[1]
+    band = np.vstack([np.zeros((3, w), np.uint8), np.full((40, w), 255, np.uint8)])  # crop edge, then blank paper
+
+    def pad(a: np.ndarray, top: np.ndarray) -> np.ndarray:
+        return np.vstack([top.astype(a.dtype), a])
+
+    empty = np.zeros_like(band)
+    restored = pad(art.restored, band)
+    rows = TableExtractor(WidthOCR()).extract(restored, pad(art.mask, empty), pad(art.unrestored, empty)).rows
+    assert [r.khewat_no for r in rows] == ["7", "7"]  # header skipped, both data rows kept
+
+
 def test_null_ocr_flags_every_cell_low_confidence() -> None:
     art = RestorationService(None).process(make_page(None))
     rows = TableExtractor(NullOCREngine()).extract(art.restored, art.mask, art.unrestored).rows

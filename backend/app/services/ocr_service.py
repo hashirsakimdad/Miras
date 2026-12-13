@@ -184,6 +184,19 @@ class TableExtractor:
         self.min_confidence = min_confidence
         self.row_parser = row_parser
 
+    @staticmethod
+    def _row_has_ink(
+        restored: np.ndarray, mask: np.ndarray, top: int, bottom: int, col_bounds: list[tuple[int, int]]
+    ) -> bool:
+        y0, y1 = top + CELL_INSET_PX, bottom - CELL_INSET_PX
+        for left, right in col_bounds:
+            x0, x1 = left + CELL_INSET_PX, right - CELL_INSET_PX
+            if y1 <= y0 or x1 <= x0:
+                continue
+            if float((restored[y0:y1, x0:x1] == 0).mean()) >= MIN_INK_RATIO or int(mask[y0:y1, x0:x1].sum()):
+                return True
+        return False
+
     def _read_cell(self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray, box: CellBox) -> CellReading:
         y0, y1, x0, x1 = box.y, box.y + box.h, box.x, box.x + box.w
         crop = restored[y0:y1, x0:x1]
@@ -203,8 +216,14 @@ class TableExtractor:
 
         col_bounds = list(zip(xs[:-1], xs[1:], strict=True))[::-1]  # right-to-left reading order
         rows: list[JamabandiRow] = []
+        headers_left = self.header_rows
         for r, (top, bottom) in enumerate(zip(ys[:-1], ys[1:], strict=True)):
-            if r < self.header_rows:
+            # Header rows are counted among rows with ink: a blank band between the photo's edge (or a margin rule)
+            # and the table is not the header, and skipping it by position made the real header a data row.
+            if headers_left and self._row_has_ink(restored, mask, top, bottom, col_bounds):
+                headers_left -= 1
+                continue
+            if headers_left:
                 continue
             row = JamabandiRow(row_id=f"r{r:03d}")
             raw_text: dict[str, str] = {}
