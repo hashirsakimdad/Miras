@@ -1,0 +1,19 @@
+{
+  "id": "hashirsakimdad/miras-inpaint-data",
+  "title": "miras-inpaint-data",
+  "code_file": "inpaint_data.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "drsaadbinahmed/unhd-dataset",
+    "i191796majid/pucit-ohul-pucit-handwritten-urdu-lines-dataset",
+    "ameerhamzaqamar28/nust-uhwr-dataset",
+    "i191796majid/urdoocr"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
