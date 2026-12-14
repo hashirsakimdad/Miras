@@ -23,8 +23,8 @@ export default function ReviewPage() {
     queryFn: () => getPage(pageId),
   });
   const pagesQuery = useQuery({
-    queryKey: ["register-pages"],
-    queryFn: () => listRegisterPages(),
+    queryKey: ["register-pages", pageId],
+    queryFn: () => listRegisterPages(pageId),
   });
 
   const setPage = useReviewStore((s) => s.setPage);
@@ -52,12 +52,9 @@ export default function ReviewPage() {
       k: () => prevFlagged(),
       a: () => {
         if (!selectedId || !pageQuery.data) return;
-        approve(selectedId);
-        if (currentIndex >= fieldIds.length - 1) {
-          router.push(`/review/${pageId}/signoff`);
-        } else {
-          nextFlagged();
-        }
+        const atLast = currentIndex >= fieldIds.length - 1;
+        approve(selectedId); // approve() already moves to the next field; advancing here too skipped one
+        if (atLast) router.push(`/review/${pageId}/signoff`);
       },
       e: () => {
         const el = document.querySelector<HTMLInputElement>('input[dir="rtl"]');
@@ -81,7 +78,11 @@ export default function ReviewPage() {
   }
 
   if (pageQuery.isError || !pageQuery.data) {
-    return <p className="text-sm text-danger">Could not load this page. Try again from Intake.</p>;
+    return (
+      <p className="text-sm text-danger">
+        Could not load this page. {pageQuery.error instanceof Error ? pageQuery.error.message : "Try again from Intake."}
+      </p>
+    );
   }
 
   const page = pageQuery.data;
@@ -106,6 +107,8 @@ export default function ReviewPage() {
 
         <ImageViewer
           src={src}
+          width={page.size?.width}
+          height={page.size?.height}
           fields={page.fields}
           selectedId={selectedId}
           onSelect={selectField}

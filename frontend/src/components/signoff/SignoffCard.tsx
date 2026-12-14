@@ -8,6 +8,7 @@ type Props = {
   clerkName: string;
   halqa: string;
   remarks: string;
+  khasraTotal: string;
   confirmed: boolean;
   scanSha256: string;
   canSeal: boolean;
@@ -16,6 +17,7 @@ type Props = {
   onClerkName: (v: string) => void;
   onHalqa: (v: string) => void;
   onRemarks: (v: string) => void;
+  onKhasraTotal: (v: string) => void;
   onConfirmed: (v: boolean) => void;
   onSeal: () => void;
 };
@@ -24,6 +26,7 @@ export default function SignoffCard({
   clerkName,
   halqa,
   remarks,
+  khasraTotal,
   confirmed,
   scanSha256,
   canSeal,
@@ -32,6 +35,7 @@ export default function SignoffCard({
   onClerkName,
   onHalqa,
   onRemarks,
+  onKhasraTotal,
   onConfirmed,
   onSeal,
 }: Props) {
@@ -40,6 +44,13 @@ export default function SignoffCard({
       <h2 className="text-[16px] font-semibold">Sign-off</h2>
       <Input label="Clerk" value={clerkName} onChange={(e) => onClerkName(e.target.value)} />
       <Input label="Halqa" value={halqa} onChange={(e) => onHalqa(e.target.value)} />
+      <Input
+        label="Khasra total (kanal-marla-sarsahi)"
+        value={khasraTotal}
+        onChange={(e) => onKhasraTotal(e.target.value)}
+        placeholder="As written on the register, e.g. 9-1-4"
+        dir="ltr"
+      />
       <TextArea
         label="Remarks"
         value={remarks}

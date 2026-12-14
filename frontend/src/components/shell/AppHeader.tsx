@@ -3,20 +3,28 @@
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { FormEvent, useEffect, useRef } from "react";
-import { MOCK_CLERK } from "@/lib/mock-data";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { DEFAULT_CLERK } from "@/lib/api";
 import { useHotkeys } from "@/lib/hotkeys";
-
-const NAV = [
-  { href: "/intake", label: "Intake" },
-  { href: "/review/page-kotla-14", label: "Review" },
-  { href: "/records", label: "Records" },
-];
+import { useReviewStore } from "@/lib/store";
 
 export default function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // "Review" goes back to the page the clerk last worked on (kept in localStorage), else to Records to pick one.
+  // Read after mount: the server render has no localStorage, and a different href would break hydration.
+  const lastPageId = useReviewStore((s) => s.pageId);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const reviewHref = mounted && lastPageId ? `/review/${lastPageId}` : "/records";
+
+  const NAV = [
+    { href: "/intake", label: "Intake" },
+    { href: reviewHref, label: "Review" },
+    { href: "/records", label: "Records" },
+  ];
 
   useHotkeys({
     "/": (e) => {
@@ -58,7 +66,7 @@ export default function AppHeader() {
               : pathname.startsWith(item.href);
           return (
             <Link
-              key={item.href}
+              key={item.label}
               href={item.href}
               className={[
                 "rounded-[8px] px-3 py-2 text-sm transition-soft",
@@ -88,13 +96,16 @@ export default function AppHeader() {
         </kbd>
       </form>
 
-      <div
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-surface-muted text-xs font-semibold"
-        title={MOCK_CLERK.name}
-        aria-label={MOCK_CLERK.name}
-      >
-        {MOCK_CLERK.initials}
-      </div>
+      {/* No login yet: only the demo build has a clerk to show. The real clerk types their name at sign-off. */}
+      {DEFAULT_CLERK.initials ? (
+        <div
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-surface-muted text-xs font-semibold"
+          title={DEFAULT_CLERK.name}
+          aria-label={DEFAULT_CLERK.name}
+        >
+          {DEFAULT_CLERK.initials}
+        </div>
+      ) : null}
     </header>
   );
 }

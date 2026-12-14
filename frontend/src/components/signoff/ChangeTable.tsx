@@ -37,14 +37,17 @@ export default function ChangeTable({ rows }: Props) {
               <td className="px-3 py-2.5 font-urdu font-semibold" dir="rtl">
                 {finalValue}
               </td>
-              <td className="px-3 py-2.5 text-muted">
+              <td className={`px-3 py-2.5 ${decision && decision !== "flagged" ? "text-muted" : "font-medium text-danger"}`}>
+                {/* No decision must never read as approved: these fields block sign-off. */}
                 {decision === "edited"
                   ? "Edited"
                   : decision === "manual"
                     ? "Manual entry"
                     : decision === "flagged"
                       ? "Flagged"
-                      : "Approved"}
+                      : decision === "approved"
+                        ? "Approved"
+                        : "Not reviewed"}
               </td>
             </tr>
           ))}

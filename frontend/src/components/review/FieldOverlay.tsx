@@ -33,7 +33,9 @@ export default function FieldOverlay({
               ? "border-danger border-dashed"
               : field.flag === "reconstructed"
                 ? "border-amber"
-                : "border-transparent";
+                : field.flag === "unsure"
+                  ? "border-amber border-dashed"
+                  : "border-transparent";
         return (
           <button
             key={field.id}

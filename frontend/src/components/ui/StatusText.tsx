@@ -11,11 +11,13 @@ export default function StatusText({ status }: Props) {
       : status === "in_review" ||
           status === "Processing" ||
           status === "Queued" ||
-          status === "reconstructed"
+          status === "reconstructed" ||
+          status === "unsure"
         ? "text-amber"
         : status === "needs_manual_entry" ||
             status === "math_error" ||
-            status === "illegible"
+            status === "illegible" ||
+            status === "Failed"
           ? "text-danger"
           : "text-muted";
 
