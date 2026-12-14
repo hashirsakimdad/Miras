@@ -7,8 +7,11 @@ local window shatters large uniform holes into speckle), estimate a robust upper
 width from the distance transform, then morphologically open the dark layer with an
 elliptical element several strokes wide. Nastaʿlīq strokes, bold ligatures and nuqtas vanish;
 only thick non-stroke blobs survive. Those blobs are filtered by area and eccentricity (to drop
-long straight table rules) and dilated by a safety margin so the inpainting model sees the full
-damaged boundary.
+long straight table rules) and by edge sharpness, then dilated by a safety margin so the inpainting
+model sees the full damaged boundary. Tears, holes and blots have sharp edges; a book-fold shadow or
+a tea stain that CLAHE did not fully flatten darkens gradually, so a dark blob whose boundary is soft
+is lighting, not damage (holes found by colour on a white backing are exempt: their edge is chroma, not
+brightness), and is left to the binarization (masking it made the model redraw good ink).
 
 Holes that reveal a white backing sheet are found separately on colour input: aged paper is
 tinted (non-zero LAB chroma) while the backing is neutral and lighter than the paper. On an
@@ -41,6 +44,7 @@ MIN_PAPER_CHROMA = 6.0
 BRIGHT_LIGHTNESS_MARGIN = 4.0
 BRIGHT_CHROMA_RATIO = 0.7
 BRIGHT_OPEN_PX = 7
+MIN_EDGE_CONTRAST = 8.0  # grey levels per pixel at a blob's boundary; fold shadows measure ~4, holes ~20
 
 
 def _ellipse(diameter: int) -> np.ndarray:
@@ -116,6 +120,21 @@ def _eccentricity(component: np.ndarray) -> float:
     return float(np.sqrt(max(0.0, 1.0 - minor / major)))
 
 
+def edge_contrast_map(page: np.ndarray) -> np.ndarray:
+    """Per-pixel local edge strength (grey levels / px), maxed over a 7 px window so a boundary traced a few
+    pixels inside a ragged edge still sees the edge."""
+    gray = page if page.ndim == 2 else cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+    gray = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), 1.0)
+    gy, gx = np.gradient(gray)
+    return cv2.dilate(np.hypot(gx, gy), np.ones((7, 7), np.uint8))
+
+
+def _has_soft_edge(component: np.ndarray, contrast: np.ndarray, min_contrast: float) -> bool:
+    boundary = component - cv2.erode(component, np.ones((3, 3), np.uint8))
+    values = contrast[boundary > 0]
+    return bool(values.size) and float(np.median(values)) < min_contrast
+
+
 def _is_ruled_line(component: np.ndarray, max_eccentricity: float) -> bool:
     """Straight table rule: elongated with near-constant thickness. Jagged torn edges vary a lot."""
     if _eccentricity(component) <= max_eccentricity:
@@ -135,6 +154,7 @@ def extract_damage_mask(
     max_eccentricity: float = MAX_ECCENTRICITY,
     margin_px: int = MASK_MARGIN_PX,
     extra_mask: np.ndarray | None = None,
+    min_edge_contrast: float = MIN_EDGE_CONTRAST,
 ) -> np.ndarray:
     """Return a ``uint8`` mask with ``1`` on tears/holes/blots and ``0`` elsewhere.
 
@@ -150,6 +170,7 @@ def extract_damage_mask(
     blobs = cv2.morphologyEx(blobs, cv2.MORPH_CLOSE, _ellipse(int(np.ceil(width))))
 
     count, labels, stats, _ = cv2.connectedComponentsWithStats(blobs, connectivity=8)
+    contrast = edge_contrast_map(page) if count > 1 and min_edge_contrast > 0 else None
     mask = np.zeros_like(dark)
     for label in range(1, count):
         if stats[label, cv2.CC_STAT_AREA] < min_blob_area:
@@ -158,6 +179,14 @@ def extract_damage_mask(
         component = (labels[y : y + h, x : x + w] == label).astype(np.uint8)
         if _is_ruled_line(component, max_eccentricity):
             continue
+        is_backing_hole = bright[y : y + h, x : x + w][component > 0].mean() > 0.5  # found by colour, not darkness
+        if contrast is not None and not is_backing_hole:
+            # 1 px border so the boundary of a blob touching the image edge is measured too
+            window = contrast[max(0, y - 1) : y + h + 1, max(0, x - 1) : x + w + 1]
+            padded = np.zeros(window.shape, np.uint8)
+            padded[y - max(0, y - 1) : y - max(0, y - 1) + h, x - max(0, x - 1) : x - max(0, x - 1) + w] = component
+            if _has_soft_edge(padded, window, min_edge_contrast):
+                continue
         mask[y : y + h, x : x + w] |= component
 
     if extra_mask is not None:

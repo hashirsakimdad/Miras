@@ -55,7 +55,13 @@ export default function Inspector({ page, field, index, total }: Props) {
         <p className="text-[12px] text-muted tabular">J / K to move</p>
       </div>
       <div className="space-y-4 overflow-y-auto p-4">
-        <GlyphDiff field={field} rawSrc={page.images.raw} restoredSrc={page.images.restored} />
+        <GlyphDiff
+          field={field}
+          rawSrc={page.images.raw}
+          restoredSrc={page.images.restored}
+          imageWidth={page.size?.width}
+          imageHeight={page.size?.height}
+        />
         <label className="block space-y-1.5">
           <span className="text-sm text-fg">Final value</span>
           <input

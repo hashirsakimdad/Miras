@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -82,7 +83,16 @@ class LocalStorage:
         d.mkdir(parents=True, exist_ok=True)
         tmp = d / "document.json.tmp"
         tmp.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
-        tmp.replace(d / "document.json")
+        # On Windows the rename fails while another request is reading document.json (the UI polls it every
+        # second during a restore), so retry briefly instead of losing the whole restore to a 500.
+        for attempt in range(20):
+            try:
+                tmp.replace(d / "document.json")
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
 
     def get_document(self, doc_id: str) -> Document | None:
         try:

@@ -3,8 +3,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useParams, useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { getPage, sealRecord } from "@/lib/api";
-import { MOCK_CLERK } from "@/lib/mock-data";
+import { DEFAULT_CLERK, getPage, sealRecord } from "@/lib/api";
 import type { AuditEntry } from "@/lib/schemas";
 import { useReviewStore } from "@/lib/store";
 import ChangeTable from "@/components/signoff/ChangeTable";
@@ -16,8 +15,9 @@ export default function SignoffPage() {
   const pageId = params.pageId;
   const router = useRouter();
 
-  const [clerkName, setClerkName] = useState(MOCK_CLERK.name);
-  const [halqa, setHalqa] = useState(MOCK_CLERK.halqa);
+  const [clerkName, setClerkName] = useState(DEFAULT_CLERK.name);
+  const [halqa, setHalqa] = useState(DEFAULT_CLERK.halqa);
+  const [khasraTotal, setKhasraTotal] = useState("");
   const [remarks, setRemarks] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -55,6 +55,7 @@ export default function SignoffPage() {
         clerkName,
         halqa,
         remarks,
+        khasraTotal,
         confirmed: true as const,
         auditLog,
       });
@@ -130,14 +131,22 @@ export default function SignoffPage() {
         clerkName={clerkName}
         halqa={halqa}
         remarks={remarks}
+        khasraTotal={khasraTotal}
         confirmed={confirmed}
         scanSha256={page.scanSha256}
         canSeal={canSeal}
         sealing={seal.isPending}
-        error={seal.isError ? "Seal failed. Check the confirmation and try again." : null}
+        error={
+          seal.isError
+            ? seal.error instanceof Error
+              ? seal.error.message
+              : "Seal failed. Check the confirmation and try again."
+            : null
+        }
         onClerkName={setClerkName}
         onHalqa={setHalqa}
         onRemarks={setRemarks}
+        onKhasraTotal={setKhasraTotal}
         onConfirmed={setConfirmed}
         onSeal={() => seal.mutate()}
       />

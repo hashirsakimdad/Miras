@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-export const FieldFlagSchema = z.enum(["ok", "reconstructed", "math_error", "illegible"]);
+// "unsure": the OCR is not confident of this reading; the clerk must check it, but no pixels were rebuilt.
+export const FieldFlagSchema = z.enum(["ok", "reconstructed", "unsure", "math_error", "illegible"]);
 export type FieldFlag = z.infer<typeof FieldFlagSchema>;
 
 export const FieldColumnSchema = z.enum(["khewat", "khatooni", "owner", "share", "area"]);
@@ -34,6 +35,8 @@ export const PageSchema = z.object({
     mask: z.string(),
   }),
   originalPixelRatio: z.number(),
+  // Pixel size of the restored image; field boxes are in these coordinates.
+  size: z.object({ width: z.number(), height: z.number() }).optional(),
   scanSha256: z.string(),
   fields: z.array(FieldSchema),
   checks: z.object({
@@ -87,7 +90,7 @@ export const PipelineStepSchema = z.object({
 });
 export type PipelineStep = z.infer<typeof PipelineStepSchema>;
 
-export const BatchItemStatusSchema = z.enum(["Processing", "Queued", "Ready to review"]);
+export const BatchItemStatusSchema = z.enum(["Processing", "Queued", "Ready to review", "Failed"]);
 export type BatchItemStatus = z.infer<typeof BatchItemStatusSchema>;
 
 export const BatchItemSchema = z.object({
@@ -127,6 +130,8 @@ export const SealPayloadSchema = z.object({
   clerkName: z.string().min(1),
   halqa: z.string().min(1),
   remarks: z.string(),
+  // Total khasra area as written on the register (kanal-marla-sarsahi); the audit checks the rows against it.
+  khasraTotal: z.string().optional(),
   confirmed: z.literal(true),
   auditLog: z.array(AuditEntrySchema),
 });

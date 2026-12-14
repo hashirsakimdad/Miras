@@ -32,6 +32,25 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-14 — Frontend + Backend (Claude Code) — Dashboard on the real FastAPI backend; first full end-to-end run
+- **Status:** Done. Branch `fix/e2e-run`.
+- **Summary:** `frontend/src/lib/api.ts` now calls the FastAPI backend; the old demo data moved to `api-mock.ts`
+  (`NEXT_PUBLIC_USE_MOCK=1` switches back). Intake metadata (mauza, tehsil, year, jamabandi no.) and batch lists stay in
+  the browser's localStorage, because the backend has no batch model. Everything with legal weight (rows, flags,
+  verification, audit, sign-off hash) stays on the server. The review store is persisted, so a reload keeps the clerk's
+  decisions. New `unsure` flag for low-confidence OCR cells, separate from `reconstructed`. Khasra total is entered at
+  sign-off, so the area check can pass. Fixed: `A` on the last-but-one field skipped a field; the nav "Review" link
+  pointed at the demo page; the demo clerk showed in the header; a blank Year filter chip. Backend: on Windows,
+  `document.json` save retries when the UI is reading the file at the same moment (it used to 500 mid-restore).
+  Earlier commits on this branch fixed table headers, lighting blobs in the damage mask and stray grid rules.
+- **Tests / Verification:** `python -m pytest` → 136 passed. `tsc --noEmit` and `npm run lint` clean. Full run in the
+  browser with all three trained models loaded: upload → restore (4 rows, 4 flagged fields) → review with `A` hotkeys →
+  sign-off with Khasra total 8-19-4 → sealed. Final audit: all 5 checks pass. Audit log has 6 hash-chained entries;
+  PDF and JSON export return 200.
+- **Follow-ups:** The fine-tuned 3B LLM's advisory note was wrong (it took the father's name for a repeated owner);
+  it cannot change any check, but its notes are not reliable yet. Test on real register photos, not only the
+  synthetic page. `docker-compose.yml` and CI are still to do.
+
 ### 2026-12-12 — ML / Training (Claude Code) — Launch both trainings on Kaggle + synthetic row data
 - **Status:** Partial. Both runs are committed on Kaggle (GPU T4 x2, Internet on) and waiting for a GPU.
 - **Summary:** The earlier `kaggle_train` commit failed in 27 s because it had no accelerator (no `nvidia-smi`).

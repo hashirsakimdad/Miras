@@ -8,12 +8,14 @@ import Button from "@/components/ui/Button";
 
 type Props = {
   src: string;
+  width?: number;
+  height?: number;
   fields: Field[];
   selectedId: string | null;
   onSelect: (fieldId: string) => void;
 };
 
-export default function ImageViewer({ src, fields, selectedId, onSelect }: Props) {
+export default function ImageViewer({ src, width, height, fields, selectedId, onSelect }: Props) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
@@ -70,7 +72,13 @@ export default function ImageViewer({ src, fields, selectedId, onSelect }: Props
           <div className="relative">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={src} alt="Register page" className="max-h-[min(70vh,720px)] select-none" draggable={false} />
-            <FieldOverlay fields={fields} selectedId={selectedId} onSelect={onSelect} />
+            <FieldOverlay
+              fields={fields}
+              selectedId={selectedId}
+              onSelect={onSelect}
+              imageWidth={width}
+              imageHeight={height}
+            />
           </div>
         </div>
       </div>

@@ -29,7 +29,8 @@ function RecordsInner() {
     [query.data],
   );
   const years = useMemo(
-    () => Array.from(new Set((query.data ?? []).map((r) => r.year))).sort(),
+    // Pages uploaded without intake metadata have no year; a blank filter chip is no use.
+    () => Array.from(new Set((query.data ?? []).map((r) => r.year).filter(Boolean))).sort(),
     [query.data],
   );
 
@@ -44,17 +45,19 @@ function RecordsInner() {
   }
 
   async function onExport(format: "json" | "pdf") {
-    const file = await exportRecords(
+    const files = await exportRecords(
       format,
       rows.map((r) => r.id),
     );
-    const blob = new Blob([file.body], { type: file.mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = file.filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    for (const file of files) {
+      const blob = new Blob([file.body], { type: file.mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
   }
 
   return (

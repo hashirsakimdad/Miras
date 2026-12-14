@@ -39,11 +39,12 @@ export default function JamabandiTable({ page, selectedId, onSelect }: Props) {
               rowFields.find((f) => f.flag === "illegible") ||
               rowFields.find((f) => f.flag === "math_error") ||
               rowFields.find((f) => f.flag === "reconstructed") ||
+              rowFields.find((f) => f.flag === "unsure") ||
               rowFields[0];
             const tint =
               worst?.flag === "math_error" || worst?.flag === "illegible"
                 ? "bg-danger-bg"
-                : worst?.flag === "reconstructed"
+                : worst?.flag === "reconstructed" || worst?.flag === "unsure"
                   ? "bg-amber-bg"
                   : "";
             const selected = rowFields.some((f) => f.id === selectedId);
@@ -92,8 +93,11 @@ function RowStatus({ flag }: { flag: Field["flag"] }) {
   if (flag === "reconstructed") {
     return <span className="text-sm font-medium text-amber">Reconstructed</span>;
   }
+  if (flag === "unsure") {
+    return <span className="text-sm font-medium text-amber">Check reading</span>;
+  }
   if (flag === "math_error") {
-    return <span className="text-sm font-medium text-danger">Share sum</span>;
+    return <span className="text-sm font-medium text-danger">Math check</span>;
   }
   return <span className="text-sm font-medium text-danger">Illegible</span>;
 }
