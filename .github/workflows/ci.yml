@@ -68,7 +68,7 @@ jobs:
           set -euo pipefail
           curl -fsS http://localhost:8000/health
           echo
-          curl -fsS -o /dev/null -w "dashboard HTTP %{http_code}\n" http://localhost:3000
+          curl -fsSL -o /dev/null -w "dashboard HTTP %{http_code} at %{url_effective}\n" http://localhost:3000
           docker compose exec -T backend python -c "import cv2; from backend.tests.conftest import make_page; cv2.imwrite('/tmp/page.png', make_page(2))"
           docker compose cp backend:/tmp/page.png page.png
           id=$(curl -fsS -F "file=@page.png" http://localhost:8000/api/documents/upload | jq -r .id)
