@@ -87,6 +87,29 @@ def test_null_ocr_flags_every_cell_low_confidence() -> None:
     )
 
 
+class LettersOCR:
+    """Reads every cell as letters, as on a calligraphy panel whose frame looks like a ruled grid."""
+
+    name = "letters"
+
+    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+        return "ک سس گا", 0.9
+
+
+def test_grid_whose_number_cells_read_as_letters_is_not_a_register() -> None:
+    art = RestorationService(None).process(make_page(None))
+    assert TableExtractor(LettersOCR()).extract(art.restored, art.mask, art.unrestored).rows == []
+    # The same grid read properly is kept.
+    assert len(TableExtractor(WidthOCR()).extract(art.restored, art.mask, art.unrestored).rows) == 2
+
+
+def test_grid_with_fewer_columns_than_a_register_is_not_a_register() -> None:
+    art = RestorationService(None).process(make_page(None))
+    narrow = TableExtractor(WidthOCR(), columns=("khewat_no", "khatooni_no", "owner_details", "share_fraction",
+                                                 "land_area", "remarks"))
+    assert narrow.extract(art.restored, art.mask, art.unrestored).rows == []  # 5 columns < the 6 expected
+
+
 def test_blank_page_without_grid_returns_no_rows() -> None:
     blank = np.full((300, 600), 255, np.uint8)
     zeros = np.zeros_like(blank)

@@ -32,6 +32,34 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-14 — ML / Backend (Claude Code) — Auditor fix, real-photo run, Docker Compose + CI
+- **Status:** Done, except the Docker image build (not tested: Docker Desktop does not start on this machine).
+- **Summary:**
+  - **Auditor:** the fine-tuned 3B model called a shared father's name a repeated owner, said rows with a father's
+    name had none, and missed the one row that really had none. Missing parentage and repeated owners are now
+    decided in code (`owner_notes`, shown in the review Checks panel, never blocking sign-off). LLM findings must
+    quote words from their row; claims of those two kinds and free-text notes are dropped.
+  - **Real photos:** `ml_pipeline/evaluation/real_page_run.py` runs a folder of photos through the live API and
+    checks the safety rules. The 41 pages in `data/samples/real_pages/` are Wikimedia Commons Persian documents and
+    calligraphy, **not Jamabandi registers**, so they test cleanup, the damage mask and the pixel lock, not OCR.
+  - **Invented tables fixed:** frames and borders were read as "tables" on 9 pages, with letters in the number
+    columns. `TableExtractor` now keeps a grid only when it has the register's columns and at least half the rows
+    whose share/area cells were read actually parse (a page with nothing readable is kept: the clerk types it).
+  - **Tried and reverted:** a rule to stop bold calligraphy strokes being masked as blots. It cleared most of
+    them, but on commons_005 (a real torn document) it also unmasked stain-and-tear patches joined to a thin crack.
+    Missing real damage is worse (no amber flag) than masking a thick stroke (amber flag, clerk checks), so it was
+    reverted. Width, shape, coverage and darkness were measured; none separates the two cases on its own.
+  - **DevOps:** `docker-compose.yml` (backend + frontend, checkpoints mounted read-only, store persisted),
+    llama.cpp runtime in the backend image (`WITH_LLM=0` to skip), `.github/workflows/ci.yml` (ruff, pytest, frontend
+    lint + types + build).
+  - Old test documents moved from `data/store/` to `data/store_archive/2026-12-14/`.
+- **Tests / Verification:** full suite passes, also with model paths pointing nowhere (as CI runs it). Real run on
+  41 pages: pixel lock held on every page (0 pixels changed outside the mask); pages with invented rows 9 → 0.
+  `docker compose config` valid.
+- **Known limits:** bold calligraphy strokes, round seals and coloured borders are still masked as damage (safe:
+  amber, clerk checks). Real Jamabandi register photos are still needed to test OCR and table reading. The Docker
+  build is untested here.
+
 ### 2026-12-14 — Frontend + Backend (Claude Code) — Dashboard on the real FastAPI backend; first full end-to-end run
 - **Status:** Done. Branch `fix/e2e-run`.
 - **Summary:** `frontend/src/lib/api.ts` now calls the FastAPI backend; the old demo data moved to `api-mock.ts`

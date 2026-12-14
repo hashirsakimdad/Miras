@@ -48,6 +48,8 @@ export const PageSchema = z.object({
       sarsahi: z.number(),
     }),
     areaOk: z.boolean(),
+    // Advisory notes for the clerk: from code, then checked LLM findings. They never block sign-off.
+    notes: z.array(z.string()).optional(),
   }),
 });
 export type Page = z.infer<typeof PageSchema>;

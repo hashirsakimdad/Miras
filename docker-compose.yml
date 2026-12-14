@@ -1,0 +1,43 @@
+# Full stack: FastAPI backend + Next.js clerk dashboard.
+#   docker compose up --build        then open http://localhost:3000
+#
+# Trained models are not baked into the image: put them in ./checkpoints (pconv_unet_best.pth, ocr_crnn_best.pth,
+# miras-qwen2.5-3b-q4_k_m.gguf). Any that are missing are skipped with a warning; without the inpainting weights,
+# every damaged cell becomes [ILLEGIBLE — MANUAL ENTRY REQUIRED] instead of being rebuilt.
+# Documents and the audit log persist in ./data/store (or in Supabase when .env has its keys).
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CORS_ORIGINS: '["http://localhost:3000"]'
+    volumes:
+      - ./checkpoints:/app/checkpoints:ro
+      - ./data/store:/app/data/store
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Read by the clerk's browser, so it is the address the browser can reach, not the container name.
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped

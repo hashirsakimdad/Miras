@@ -7,13 +7,15 @@ Graph: ``arithmetic -> terminology -> llm_review`` (the last node only when an L
 * ``llm_review`` (only when an LLM is configured) asks the project's fine-tuned Qwen 2.5 (``GGUFClient``, run
   in-process), or an OpenAI-compatible server / Groq as alternatives, at ``temperature=0.0`` for JSON notes and extra
   terminology suggestions. The LLM is advisory: it cannot change any check status or any field
-  value, and every suggestion it makes is dropped unless the quoted text really occurs in that row (no hallucinations).
+  value, and every suggestion or finding it makes is dropped unless the quoted text really occurs in that row (no
+  hallucinations). Repeated owners and missing parentage are decided in code (``owner_notes``), never by the LLM.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any, Protocol, TypedDict
@@ -29,12 +31,82 @@ log = logging.getLogger(__name__)
 SYSTEM_PROMPT = """You are a revenue-record auditor for Pakistani land records (Jamabandi / Register Haqdaran Zameen).
 You review rows that were already checked by deterministic arithmetic. You MUST NOT recompute, override or
 contradict those arithmetic results, and you MUST NOT invent, correct or guess names, numbers or shares.
-Your job: (1) write short audit notes for a revenue clerk (English, max 5 sentences) about anything that looks
-legally inconsistent (e.g. a Khewat whose co-owners repeat, Wirasat entries without parentage); (2) list revenue
-terms that are misspelt and their canonical form (Mauza, Khasra, Intiqal, Wirasat, Hissadari, or the Urdu
-موضع, خسرہ, انتقال, وراثت, حصہ داری). Quote the misspelt text exactly as it appears.
+How to read owner_details: "<owner name> ولد|بنت|زوجہ|بیوہ <father or husband> قوم <caste> سکنہ <village>".
+Only the words before ولد/بنت/زوجہ/بیوہ name the owner. Brothers, sisters, or a widow and her children share the
+same father's or husband's name: that is normal and never a finding.
+Your job: (1) findings for a revenue clerk, only for something legally doubtful in one row, e.g. an owner with no
+parentage at all, or a Wirasat entry without the deceased's name; (2) revenue terms that are misspelt and their
+canonical form (Mauza, Khasra, Intiqal, Wirasat, Hissadari, or the Urdu موضع, خسرہ, انتقال, وراثت, حصہ داری).
+Every finding must quote the exact words from that row's owner_details it is about. No finding: "findings": [].
 Reply with JSON only:
-{"notes": string, "terminology": [{"row_id": string, "original": string, "normalized": string}]}"""
+{"findings": [{"row_id": string, "quote": string, "note": string}],
+ "terminology": [{"row_id": string, "original": string, "normalized": string}]}"""
+
+# Words that join an owner's name to the father's / husband's name in owner_details. OCR often drops the space
+# before them ("احمدولد"), so they are matched inside words too.
+_RELATION = re.compile(r"\s*(?:ولدیت|ولد|بنت|دختر|زوجہ|زوجه|بیوہ|بیوه)\s*")
+_TAIL = re.compile(r"\s*(?:قوم|سکنہ|ساکن)\b.*$")
+# LLM findings about repeated owners or missing parentage are dropped: owner_notes() decides those in code.
+_REPEAT_WORDS = re.compile(r"repeat|duplicat|same|twice|again|unique|also (?:appears|listed)", re.IGNORECASE)
+_NO_PARENT_WORDS = re.compile(
+    r"(?:no|missing|without|lacks?|absent)\b.{0,30}(?:parent|father|husband|wald|walad|bint)"
+    r"|(?:parent\w*|father'?s?(?: name)?|husband'?s?(?: name)?) (?:is |are )?"
+    r"(?:missing|absent|not (?:given|mentioned|stated))",
+    re.IGNORECASE,
+)
+
+
+def _owner_key(owner_details: str) -> tuple[str, str]:
+    """(owner name, parentage) of an owner_details cell, spaces removed so OCR spacing does not matter."""
+    text = _TAIL.sub("", owner_details)
+    parts = _RELATION.split(text, maxsplit=1)
+    name = parts[0]
+    parent = parts[1] if len(parts) > 1 else ""
+    return name.replace(" ", ""), parent.replace(" ", "")
+
+
+def owner_notes(rows: list[JamabandiRow]) -> list[str]:
+    """Advisory notes about owner_details that code can decide: no parentage, or the same owner listed twice."""
+    notes: list[str] = []
+    seen: set[tuple[str, tuple[str, str]]] = set()
+    for row in rows:
+        if not row.owner_details or "ILLEGIBLE" in row.owner_details:
+            continue  # the clerk is already entering this cell by hand
+        name, parent = _owner_key(row.owner_details)
+        if name and not parent:
+            notes.append(f"Row {row.row_id}: no father's or husband's name (ولد / بنت / زوجہ) in the owner entry.")
+        key = (row.khewat_no, (name, parent))
+        if name and parent and key in seen:
+            notes.append(f"Row {row.row_id}: same owner and parentage as an earlier row of Khewat {row.khewat_no}.")
+        seen.add(key)
+    return notes
+
+
+def _verified_findings(reply: dict[str, Any], rows: list[JamabandiRow]) -> tuple[list[str], int]:
+    """Keep the LLM findings that can be checked against the page; return (notes, number dropped).
+
+    A finding is dropped when its row is unknown, its quote is not in that row's owner_details, or it claims a
+    repeated owner that the rows do not show. Free-text "notes" cannot be checked at all, so they are dropped too.
+    """
+    by_id = {r.row_id: r for r in rows}
+    kept: list[str] = []
+    dropped = 1 if reply.get("notes") else 0
+    for item in reply.get("findings") or []:
+        if not isinstance(item, dict):
+            dropped += 1
+            continue
+        row = by_id.get(str(item.get("row_id", "")))
+        quote, note = str(item.get("quote", "")).strip(), str(item.get("note", "")).strip()
+        if row is None or not quote or not note or quote not in row.owner_details:
+            dropped += 1
+            continue
+        if _REPEAT_WORDS.search(note) or _NO_PARENT_WORDS.search(note):
+            # Repeated owners and missing parentage are decided by owner_notes() in code. The 3B model got both
+            # wrong on a test page (it called a shared father's name a repeated owner), so its say is not used.
+            dropped += 1
+            continue
+        kept.append(f"Row {row.row_id}: {note}")
+    return kept, dropped
 
 
 class LLMClient(Protocol):
@@ -207,10 +279,12 @@ def build_auditor_graph(llm: LLMClient | None = None):
                 TermNormalization(original=original, normalized=normalized, field="owner_details", row_id=row.row_id)
             )
             known.add((row.row_id, original))
-        notes = reply.get("notes")
+        notes, dropped = _verified_findings(reply, state["rows"])
+        if dropped:
+            log.info("LLM review: dropped %d finding(s) that could not be checked against the page", dropped)
         return {
             "terminology": state["terminology"] + extra,
-            "llm_notes": str(notes)[:2000] if notes else None,
+            "llm_notes": " ".join(notes)[:2000] if notes else None,
             "llm_used": True,
         }
 
@@ -235,6 +309,7 @@ def audit_record(record: JamabandiRecord, llm: LLMClient | None = None) -> Audit
         status=revenue_math.overall_status(checks),  # type: ignore[arg-type]
         checks=checks,
         terminology=state.get("terminology", []),
+        notes=owner_notes(record.rows),
         llm_notes=state.get("llm_notes"),
         llm_used=bool(state.get("llm_used")),
     )

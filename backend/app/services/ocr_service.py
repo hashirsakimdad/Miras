@@ -235,6 +235,7 @@ class TableExtractor:
 
         col_bounds = list(zip(xs[:-1], xs[1:], strict=True))[::-1]  # right-to-left reading order
         rows: list[JamabandiRow] = []
+        texts: list[dict[str, str]] = []  # what the OCR read in each kept row (damaged cells left out)
         headers_left = self.header_rows
         for r, (top, bottom) in enumerate(zip(ys[:-1], ys[1:], strict=True)):
             # Header rows are counted among rows with ink: a blank band between the photo's edge (or a margin rule)
@@ -272,7 +273,38 @@ class TableExtractor:
                 if self.row_parser is not None:
                     self.row_parser.apply(row, raw_text)
                 rows.append(row)
+                texts.append(raw_text)
+        if rows and not self._looks_like_register(texts, len(col_bounds)):
+            log.info(
+                "Ruled lines found (%d columns, %d rows) but the cells do not read as a Jamabandi table; "
+                "clerk enters rows manually",
+                len(col_bounds),
+                len(rows),
+            )
+            return JamabandiRecord()
         return JamabandiRecord(rows=rows)
+
+    def _looks_like_register(self, texts: list[dict[str, str]], n_columns: int) -> bool:
+        """A Jamabandi table has all the register columns, and its rows carry shares and areas that parse.
+
+        On real photos of frames, borders and calligraphy panels, the ruled-line detector finds "tables" whose cells
+        read as letters in the number columns. Those rows would only be noise for the clerk to delete, so they are
+        dropped. Only text that was read and fails to parse counts against a table: when nothing could be read (no
+        OCR engine, or every share/area cell damaged) the rows are kept, because the clerk types them.
+        """
+        if n_columns < len(self.columns):
+            return False
+        readable = parsed = 0
+        for raw in texts:
+            share_text, area_text = raw.get("share_fraction", ""), raw.get("land_area", "")
+            if not (share_text or area_text):
+                continue
+            readable += 1
+            share = parse_share(share_text) if share_text else None
+            area = parse_land_area(area_text) if area_text else None
+            if (share is not None and 0 < share <= 1) or (area is not None and area != LandArea()):
+                parsed += 1
+        return readable == 0 or parsed >= readable / 2
 
     @staticmethod
     def _assign(row: JamabandiRow, field: str, cell: CellReading) -> None:

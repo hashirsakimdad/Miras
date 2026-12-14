@@ -72,6 +72,9 @@ class AuditReport(BaseModel):
     status: CheckStatus
     checks: list[AuditCheck]
     terminology: list[TermNormalization] = Field(default_factory=list)
+    # Advisory notes found by code (an owner with no parentage, an owner listed twice). They do not change status.
+    notes: list[str] = Field(default_factory=list)
+    # LLM findings that survived checking against the page. Advisory only.
     llm_notes: str | None = None
     llm_used: bool = False
     audited_at: datetime = Field(default_factory=utcnow)
