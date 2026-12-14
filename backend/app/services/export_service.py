@@ -145,8 +145,10 @@ def export_pdf(doc: Document, overlay_png: bytes | None, content_sha: str) -> by
     if doc.audit:
         lines = [f"Audit status: {doc.audit.status.upper()} (LLM review: {'yes' if doc.audit.llm_used else 'no'})"]
         lines += [f"[{c.status.upper()}] {c.name}: {c.message}" for c in doc.audit.checks]
+        if doc.audit.notes:
+            lines += ["", "Notes: " + " ".join(doc.audit.notes)]
         if doc.audit.llm_notes:
-            lines += ["", "Auditor notes: " + doc.audit.llm_notes]
+            lines += ["", "Auditor notes (LLM, advisory): " + doc.audit.llm_notes]
         pdf.setFont("Helvetica-Bold", 13)
         pdf.drawString(margin, ph - margin, "Legal & arithmetic audit")
         pdf.setFont("Helvetica", 9)

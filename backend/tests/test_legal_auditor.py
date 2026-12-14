@@ -4,7 +4,7 @@ from typing import Any
 import httpx
 import pytest
 
-from backend.app.agents.legal_auditor import LocalLLMClient, audit_record, parse_json_reply
+from backend.app.agents.legal_auditor import LocalLLMClient, audit_record, owner_notes, parse_json_reply
 from backend.app.config import Settings
 from backend.app.main import make_llm_client
 from backend.app.schemas.document import JamabandiRecord, JamabandiRow, LandArea
@@ -58,7 +58,10 @@ def test_failing_math_is_reported() -> None:
 def test_llm_cannot_override_math_and_hallucinated_terms_are_dropped() -> None:
     llm = FakeLLM(
         {
-            "notes": "All shares look fine.",  # wrong, but advisory only
+            "findings": [
+                {"row_id": "r1", "quote": "احمد ولد علی", "note": "Mauza spelt in Latin script."},  # kept
+                {"row_id": "r2", "quote": "نامعلوم", "note": "x"},  # quote not in the row -> dropped
+            ],
             "terminology": [
                 {"row_id": "r2", "original": "بشیر", "normalized": "بشير"},  # text exists -> kept
                 {"row_id": "r2", "original": "انتقل", "normalized": "انتقال"},  # not in the row -> dropped
@@ -70,9 +73,40 @@ def test_llm_cannot_override_math_and_hallucinated_terms_are_dropped() -> None:
     )
     report = audit_record(record(("1/2", "1/3")), llm)
     assert report.status == "fail"  # LLM notes do not change it
-    assert report.llm_used and report.llm_notes == "All shares look fine."
+    assert report.llm_used and report.llm_notes == "Row r1: Mauza spelt in Latin script."
     assert sorted((t.row_id, t.original) for t in report.terminology) == [("r1", "moza"), ("r2", "بشیر")]
     assert "arithmetic_checks" in llm.calls[0]
+
+
+def test_llm_owner_claims_are_decided_by_code() -> None:
+    # Brothers: same father, different owners. The fine-tuned 3B model called this a repeated owner and also
+    # claimed the father's name was missing; neither claim reaches the clerk.
+    llm = FakeLLM(
+        {
+            "notes": "free text cannot be checked",
+            "findings": [
+                {"row_id": "r2", "quote": "بشیر ولد علی", "note": "Repeats the owner name from row r1."},
+                {"row_id": "r1", "quote": "احمد ولد علی", "note": "The father's name is missing."},
+            ],
+        }
+    )
+    report = audit_record(record(), llm)
+    assert report.llm_used and report.llm_notes is None
+    assert report.notes == []
+
+
+def test_owner_notes() -> None:
+    rows = [
+        JamabandiRow(row_id="r1", khewat_no="7", owner_details="نذیر احمدولد غلام رسول قوم جٹ سکنہ چک 12"),
+        JamabandiRow(row_id="r2", khewat_no="7", owner_details="محمد اسلم ولد غلام رسول قوم جٹ"),  # brother: fine
+        JamabandiRow(row_id="r3", khewat_no="7", owner_details="محمد اسلم قوم جٹ"),  # no parentage
+        JamabandiRow(row_id="r4", khewat_no="7", owner_details="نذیر احمد ولد غلام رسول"),  # same as r1
+        JamabandiRow(row_id="r5", khewat_no="8", owner_details="نذیر احمد ولد غلام رسول"),  # other khewat: fine
+        JamabandiRow(row_id="r6", khewat_no="7", owner_details="[ILLEGIBLE — MANUAL ENTRY REQUIRED]"),
+    ]
+    notes = owner_notes(rows)
+    assert len(notes) == 2
+    assert notes[0].startswith("Row r3: no father's") and notes[1].startswith("Row r4: same owner")
 
 
 def test_llm_failure_keeps_deterministic_result() -> None:
@@ -96,12 +130,12 @@ def local_server(reply_content: str, models: list[str] | None = None) -> tuple[h
 
 
 def test_local_llm_client_runs_in_audit() -> None:
-    reply = json.dumps({"notes": "Looks consistent.", "terminology": []})
+    reply = json.dumps({"findings": [], "terminology": []})
     transport, seen = local_server(reply)
     client = LocalLLMClient(transport=transport)
     assert client.available() == (True, "ok")
     report = audit_record(record(), client)
-    assert report.status == "pass" and report.llm_used and report.llm_notes == "Looks consistent."
+    assert report.status == "pass" and report.llm_used and report.llm_notes is None
     body = seen[0]
     assert body["model"] == "qwen2.5:7b" and body["temperature"] == 0.0
     assert body["response_format"] == {"type": "json_object"}

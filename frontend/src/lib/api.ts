@@ -62,7 +62,12 @@ type ApiDoc = {
   mask_ratio: number;
   locked_tiles: unknown[];
   record: { rows: ApiRow[]; khasra_total: ApiArea | null } | null;
-  audit: { status: "pass" | "fail" | "incomplete"; checks: ApiCheck[] } | null;
+  audit: {
+    status: "pass" | "fail" | "incomplete";
+    checks: ApiCheck[];
+    notes?: string[];
+    llm_notes?: string | null;
+  } | null;
   signoff: { clerk_name: string; signed_at: string; sha256: string } | null;
 };
 
@@ -269,6 +274,10 @@ function toPage(doc: ApiDoc, scanSha256 = ""): Page {
       shareOk,
       area,
       areaOk: doc.audit?.checks.some((c) => c.name === "khasra_total" && c.status === "pass") ?? false,
+      notes: [
+        ...(doc.audit?.notes ?? []),
+        ...(doc.audit?.llm_notes ? [`LLM (advisory): ${doc.audit.llm_notes}`] : []),
+      ],
     },
   });
 }
