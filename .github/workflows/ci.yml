@@ -52,3 +52,35 @@ jobs:
       - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm run build
+
+  docker:
+    name: Docker Compose (build + smoke test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: docker compose build
+      # No trained weights here: the stack must still start, and a damaged cell must come back as manual entry.
+      - name: Start the stack
+        run: docker compose up -d --wait --wait-timeout 300
+      - name: Smoke test (health, dashboard, upload -> restore -> audit)
+        run: |
+          set -euo pipefail
+          curl -fsS http://localhost:8000/health
+          echo
+          curl -fsS -o /dev/null -w "dashboard HTTP %{http_code}\n" http://localhost:3000
+          docker compose exec -T backend python -c "import cv2; from backend.tests.conftest import make_page; cv2.imwrite('/tmp/page.png', make_page(2))"
+          docker compose cp backend:/tmp/page.png page.png
+          id=$(curl -fsS -F "file=@page.png" http://localhost:8000/api/documents/upload | jq -r .id)
+          echo "document $id"
+          curl -fsS -X POST "http://localhost:8000/api/documents/$id/restore" > restored.json
+          jq '{status, rows: (.record.rows | length), illegible: [.record.rows[].illegible_fields[]]}' restored.json
+          test "$(jq '.record.rows | length' restored.json)" -ge 1
+          test "$(jq '[.record.rows[].illegible_fields[]] | length' restored.json)" -ge 1
+          curl -fsS -X POST "http://localhost:8000/api/documents/$id/audit" | jq '.audit.status'
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop
+        if: always()
+        run: docker compose down -v
