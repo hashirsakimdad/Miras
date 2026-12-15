@@ -270,3 +270,27 @@ def test_real_2011_register_rows() -> None:
     rows = TableExtractor(NullOCREngine()).extract(binary, zero, zero).rows
     assert len(rows) == 8  # one per underlined owner name
     assert all("owner_details" in r.cells and "share_fraction" in r.cells for r in rows)
+
+
+# --- Step 4: synthetic pages in the real register layout -----------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", [5000, 5003])
+def test_synthetic_register_pages_read_by_structure(seed: int) -> None:
+    from ml_pipeline.dataset_gen.synthesize_register import make_register_page
+    from ml_pipeline.evaluation.register_reading_eval import score_page
+
+    page = make_register_page(np.random.default_rng(seed), seed=seed)
+    assert page.truth and page.header_bottom > 0
+    score = score_page(page)
+    n = score["owners"]
+    assert score["owner"] == n and score["share"] == n  # every owner one row, share from beside it
+    assert score["khewat"] >= n - 1 and score["khatooni"] >= n - 1
+    assert score["rows"] <= n + 1
+
+
+def test_column_seen_only_through_the_wobble_allowance_does_not_crash() -> None:
+    page = np.full((300, 200), 255, np.uint8)
+    for y in range(0, 300, 2):  # a dotted, slightly jagged rule: no single pixel column holds a long piece
+        page[y, 100 + (y // 2) % 3] = 0
+    detect_columns(page)  # used to fail converting NaN to int

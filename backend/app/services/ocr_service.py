@@ -31,9 +31,12 @@ MIN_CELL_PX = 14
 COLUMN_COVERAGE = 0.3  # a broken column rule must cover this much of the page height, gaps allowed
 COLUMN_MAX_SKEW_DEG = 2.0  # slant of a phone photo that column detection straightens out
 COLUMN_WOBBLE_PX = 2  # sideways drift of a hand-ruled line
+STRAIGHTEN_MIN_SLANT = 0.003  # tilt (about 0.2 degrees) above which a register page is read straightened
 CELL_INSET_PX = 3
 MIN_INK_RATIO = 0.004  # below this a cell is treated as blank
 MIN_DAMAGE_PX = 12  # ignore single-pixel slivers from the mask margin
+EDGE_RULE_PX = 8  # a drifting column rule reaches this far into a column band
+MIN_GAP_PX = 3  # blank rows that set entries apart (fewer is a letter cut off its own line)
 MAX_UNDERLINE_PX = 5  # thicker horizontal ink is a blot, not the line a patwari draws under a name
 
 
@@ -160,6 +163,15 @@ def detect_columns(
     min_coverage: float = COLUMN_COVERAGE,
     max_skew_deg: float = COLUMN_MAX_SKEW_DEG,
 ) -> list[int]:
+    """Column rule x-positions (see ``detect_columns_and_skew``)."""
+    return detect_columns_and_skew(binary, min_coverage, max_skew_deg)[0]
+
+
+def detect_columns_and_skew(
+    binary: np.ndarray,
+    min_coverage: float = COLUMN_COVERAGE,
+    max_skew_deg: float = COLUMN_MAX_SKEW_DEG,
+) -> tuple[list[int], float]:
     """Column rules of a register whose vertical lines are faint, photocopied or cut by handwriting.
 
     ``detect_grid`` wants each rule to run unbroken over half the page, which a real Jamabandi photo rarely gives:
@@ -169,18 +181,20 @@ def detect_columns(
     pieces, but they do not line up down the page, so their coverage stays low.
 
     Phone photos are rarely square to the page, so small slants up to ``max_skew_deg`` are tried and the one where
-    the pieces line up best is used. Positions are x at the page's mid-height, left to right.
+    the pieces line up best is used. Positions are x at the page's mid-height, left to right; the slant is returned
+    as ``t``, the sideways shift of a column rule per pixel down (a page rotated by ``a`` degrees gives tan(a)).
     """
     ink = (binary == 0).astype(np.uint8) * 255
     h, w = ink.shape
     piece = max(12, h // 30)
     vert = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, piece)))
     if not vert.any():
-        return []
+        return [], 0.0
     widen = np.ones((1, 2 * COLUMN_WOBBLE_PX + 1), np.uint8)  # hand-ruled lines wander a pixel or two
 
     best_cov: np.ndarray | None = None
     best_raw: np.ndarray | None = None
+    best_t = 0.0
     best_score = -1.0
     for deg in np.arange(-max_skew_deg, max_skew_deg + 1e-9, 0.25):
         t = float(np.tan(np.radians(deg)))
@@ -189,19 +203,22 @@ def detect_columns(
         cov = (cv2.dilate(straight, widen) > 0).sum(axis=0) / h
         score = float((cov**2).sum())  # aligned pieces pile into a few tall peaks
         if score > best_score:
-            best_score, best_cov = score, cov
+            best_score, best_cov, best_t = score, cov, t
             best_raw = (straight > 0).sum(axis=0).astype(np.float64)
     assert best_cov is not None and best_raw is not None
 
     above = np.flatnonzero(best_cov >= min_coverage)
     if above.size == 0:
-        return []
+        return [], best_t
     peaks: list[tuple[int, float]] = []
     for group in np.split(above, np.flatnonzero(np.diff(above) > 1) + 1):
         # Found with the sideways allowance, placed by the line's own pixels: a letter beside the rule widens the
         # allowance plateau to one side and would pull its center off the line.
-        core = group[best_raw[group] >= 0.5 * best_raw[group].max()]
-        x = float((core * best_raw[core]).sum() / best_raw[core].sum())
+        if best_raw[group].max() > 0:
+            core = group[best_raw[group] >= 0.5 * best_raw[group].max()]
+            x = float((core * best_raw[core]).sum() / best_raw[core].sum())
+        else:  # covered only through the sideways allowance (e.g. edges of a straightened photo): its middle
+            x = float(group.mean())
         peaks.append((int(round(x)), float(best_cov[group].max())))
     out: list[tuple[int, float]] = []
     for x, cov in peaks:  # two peaks closer than a cell: keep the stronger line
@@ -210,7 +227,17 @@ def detect_columns(
                 out[-1] = (x, cov)
             continue
         out.append((x, cov))
-    return [x for x, _ in out]
+    return [x for x, _ in out], best_t
+
+
+def _move_box(box: CellBox, m: np.ndarray, shape: tuple[int, ...]) -> CellBox:
+    """The axis-aligned box around ``box`` after the affine map ``m`` (2x3), kept on the page."""
+    x0, y0, x1, y1 = box.x, box.y, box.x + box.w, box.y + box.h
+    pts = np.array([[x0, y0, 1], [x1, y0, 1], [x0, y1, 1], [x1, y1, 1]], np.float64) @ m.T
+    h, w = shape[:2]
+    lx, ly = np.clip(pts.min(axis=0), 0, [w - 1, h - 1])
+    hx, hy = np.clip(pts.max(axis=0), 0, [w, h])
+    return CellBox(x=int(lx), y=int(ly), w=max(1, int(round(hx - lx))), h=max(1, int(round(hy - ly))))
 
 
 def find_header_bottom(binary: np.ndarray, xs: list[int], max_fraction: float = 0.6) -> int:
@@ -237,6 +264,25 @@ def find_header_bottom(binary: np.ndarray, xs: list[int], max_fraction: float = 
         return 0
     groups = np.split(np.array(rules), np.flatnonzero(np.diff(rules) > 1) + 1)
     return int(groups[-1].max())
+
+
+def _without_edge_rules(band: np.ndarray, edge: int = EDGE_RULE_PX) -> np.ndarray:
+    """The band with tall vertical strokes in its outer ``edge`` px removed.
+
+    A hand-ruled column line drifts a few pixels, so pieces of it fall inside the column band; as ink in every row
+    they joined entries together or became entries of their own. Writing does not sit against the rule, so only
+    strokes taller than a letter (``max(12, page height // 30)``, as for column detection) near the edges go.
+    """
+    h, w = band.shape
+    if w <= 2 * edge:
+        return band
+    ink = (band == 0).astype(np.uint8)
+    piece = max(12, h // 30)
+    tall = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, piece)))
+    tall[:, edge:-edge] = 0
+    out = band.copy()
+    out[tall > 0] = 255
+    return out
 
 
 def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> list[tuple[int, int]]:
@@ -304,6 +350,25 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
             else:
                 runs[i + 1][0] = runs[i][0]
         del runs[i]
+    # The tops of tall letters and the dots above a line, cut off their own line by a row or two of near-blank
+    # paper, join the line just below. They are told from a real (short) entry by their ink, not their height:
+    # on the 2011 register two owners 11 px tall sat 1 px apart, but each was a full line of writing.
+    if len(runs) > 1:
+        mass = [int(profile[a:b].sum()) for a, b in runs]
+        typical_mass = float(np.median(mass))
+        k = 0
+        while k < len(runs) - 1:
+            gap = runs[k + 1][0] - runs[k][1]
+            if (
+                mass[k] < 0.35 * typical_mass
+                and gap < MIN_GAP_PX
+                and not underline_rows[runs[k][1] : runs[k + 1][0]].any()
+            ):
+                runs[k + 1][0] = runs[k][0]
+                mass[k + 1] += mass[k]
+                del runs[k], mass[k]
+                continue
+            k += 1
     # A leftover sliver (the end of a rule, a speck of dirt) is not an entry, wherever it sits.
     return [(a, b) for a, b in runs if b - a >= min_height]
 
@@ -530,7 +595,21 @@ class TableExtractor:
         rows here (the clerk enters the Khasra total at sign-off). Returns ``None`` when the page does not have this
         layout, so the ruled-grid reader can try.
         """
-        xs = detect_columns(restored)
+        xs, slant = detect_columns_and_skew(restored)
+        to_page: np.ndarray | None = None
+        if abs(slant) > STRAIGHTEN_MIN_SLANT:
+            # A tilted photo: a 1-degree tilt moves a header rule 30 px across a page, so no pixel row follows it,
+            # and column bands taken at mid-height cut into the rules at the top and bottom. Read the page
+            # straightened, then put the cell boxes back where they are on the photo the clerk sees.
+            h, w = restored.shape
+            turn = cv2.getRotationMatrix2D((w / 2, h / 2), -float(np.degrees(np.arctan(slant))), 1.0)
+            to_page = cv2.invertAffineTransform(turn)
+
+            def straight(img: np.ndarray, fill: int) -> np.ndarray:
+                return cv2.warpAffine(img, turn, (w, h), flags=cv2.INTER_NEAREST, borderValue=fill)
+
+            restored, mask, unrestored = straight(restored, 255), straight(mask, 0), straight(unrestored, 0)
+            xs = detect_columns(restored)
         layout = match_register_columns(xs)
         if layout is None:
             return None
@@ -547,7 +626,7 @@ class TableExtractor:
                 return []
             return [
                 CellBox(x=x0, y=body + a, w=x1 - x0, h=max(1, b - a))
-                for a, b in split_text_lines(restored[body:, x0:x1])
+                for a, b in split_text_lines(_without_edge_rules(restored[body:, x0:x1]))
             ]
 
         owners = entries(layout.owner)
@@ -584,9 +663,13 @@ class TableExtractor:
                 ):
                     row.low_confidence_fields.append("share_fraction")
             for field, found in carried.items():
-                # the number written last at or above this owner's line (a little slack: it may sit a bit lower)
+                # The number written last at or within this owner's entry: a holding's number sits on its first
+                # owner's line, and that owner's entry can start well above the writing (the space after the
+                # previous underline), so "above the entry's middle" missed it.
                 above = [
-                    (box, cell) for box, cell in found if box.y <= owner_box.y + owner_box.h // 2 and not cell.blank
+                    (box, cell)
+                    for box, cell in found
+                    if box.y + box.h // 2 <= owner_box.y + owner_box.h and not cell.blank
                 ]
                 if above:
                     box, cell = above[-1]
@@ -595,6 +678,9 @@ class TableExtractor:
                 self.row_parser.apply(row, raw_text)
             rows.append(row)
             texts.append(raw_text)
+        if to_page is not None:
+            for row in rows:
+                row.cells = {f: _move_box(b, to_page, restored.shape) for f, b in row.cells.items()}
         log.info("Read %d owner entries from a register page (%d columns)", len(rows), len(xs) - 1)
         return JamabandiRecord(rows=rows)
 

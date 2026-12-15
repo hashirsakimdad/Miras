@@ -105,8 +105,9 @@ def test_grid_whose_number_cells_read_as_letters_is_not_a_register() -> None:
 
 def test_grid_with_fewer_columns_than_a_register_is_not_a_register() -> None:
     art = RestorationService(None).process(make_page(None))
-    narrow = TableExtractor(WidthOCR(), columns=("khewat_no", "khatooni_no", "owner_details", "share_fraction",
-                                                 "land_area", "remarks"))
+    narrow = TableExtractor(
+        WidthOCR(), columns=("khewat_no", "khatooni_no", "owner_details", "share_fraction", "land_area", "remarks")
+    )
     assert narrow.extract(art.restored, art.mask, art.unrestored).rows == []  # 5 columns < the 6 expected
 
 

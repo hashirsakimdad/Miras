@@ -32,6 +32,27 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-16 — Backend & OCR (Claude Code) — Real-register table reading, step 4: synthetic register pages
+- **Status:** Step 4 of 4 done. Branch `fix/real-register-columns`.
+- **Summary:** New `ml_pipeline/dataset_gen/synthesize_register.py` draws whole register pages in the real
+  Jamabandi layout (ruled header with titles; broken, faint, drifting column rules; no row rules; holdings of 1-5
+  underlined owners; khewat/khatooni once per holding; khasra and area on their own lines; aged paper, faded ink,
+  ±1.2° tilt) and saves the answer (fields and boxes per owner). New
+  `ml_pipeline/evaluation/register_reading_eval.py` scores `TableExtractor` on them by box position (no OCR needed).
+  The first run found 6 of 10 pages gave **no rows at all**; fixes in `ocr_service.py`:
+  - a tilted page is straightened before reading (the slant from `detect_columns_and_skew`) and cell boxes are
+    mapped back to the photo; a 1° tilt had moved the header rule ~30 px across the page so no pixel row matched;
+  - pieces of a drifting column rule inside a column band are removed before splitting entries
+    (`_without_edge_rules`), they had joined entries and made a carried khewat miss its holding;
+  - a carried number counts for an owner when its middle is inside the owner's entry (was: above the middle);
+  - letter tops/dots cut off by 1-2 near-blank rows join the line below when their ink is small (< 0.35× typical);
+  - `detect_columns` no longer crashes (NaN) on a column seen only through the sideways allowance.
+- **Tests / Verification:** 3 new tests (two generated pages scored, NaN case); full suite 160 passed; ruff clean.
+  30 unseen pages: owner rows 100 %, share 100 %, khewat 99.6 %, khatooni 99.6 %, 20/30 pages perfect,
+  502 rows for 491 owners (11 extra rows from split long names remain). The 45 real pages behave as before: only
+  the 2011 register takes the register path (8 rows).
+- **Next:** handwriting OCR (the generator gives labelled crops for it); reading khasra and area.
+
 ### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 3: rows from a real layout
 - **Status:** Step 3 of 4 done. Branch `fix/real-register-columns`.
 - **Summary:** `TableExtractor.extract()` now tries the real register layout first, then the old ruled grid.
