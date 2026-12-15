@@ -32,6 +32,17 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 2: header and entries
+- **Status:** Step 2 of 4 done. Branch `fix/real-register-columns`.
+- **Summary:** `find_header_bottom()` takes the lowest rule running across most column bands in the top 60 % of
+  the page. `split_text_lines()` splits one column of the body into entries at blank gaps **or underlines**: on
+  the real 2011 page the owner names touch with no blank rows, but each is underlined. Dots and loose strokes join
+  the nearer entry; slivers under 4 px are dropped. Still not wired into `TableExtractor` (needs step 3's column
+  order, otherwise owners would land in the wrong fields).
+- **Tests / Verification:** 4 new tests (gaps + underlines + nuqtas, empty band, header vs total line, real page:
+  header rule at y≈188 and 8 owner entries). Full suite 150 passed; ruff clean. Picture:
+  `data/validation/columns/rows_2011.png`.
+
 ### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 1: broken column rules
 - **Status:** Step 1 of 4 done. Branch `fix/real-register-columns`.
 - **Why:** first real Jamabandi image (a 2011 *Register Haqdaran Zameen* cropped from YouTube thumbnails, plus a torn

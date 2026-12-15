@@ -212,6 +212,87 @@ def detect_columns(
     return [x for x, _ in out]
 
 
+def find_header_bottom(binary: np.ndarray, xs: list[int], max_fraction: float = 0.6) -> int:
+    """y of the rule closing the register's header block, or 0 when none is found.
+
+    A Jamabandi rules its header (column titles and numbers) across the whole table, but not the entries below it.
+    A header rule is a row where horizontal ink runs across most of at least 40 % of the column bands; the lowest
+    such rule in the top ``max_fraction`` of the page is the header's bottom (a total line near the foot is not).
+    """
+    if len(xs) < 2:
+        return 0
+    ink = (binary == 0).astype(np.uint8)
+    h = ink.shape[0]
+    bands = [(a + CELL_INSET_PX, c - CELL_INSET_PX) for a, c in zip(xs[:-1], xs[1:], strict=True)]
+    bands = [(a, c) for a, c in bands if c > a]
+    thick = cv2.dilate(ink, np.ones((3, 1), np.uint8))  # a hand-ruled line drifts a row up or down
+    rules = [
+        y
+        for y in range(int(h * max_fraction))
+        if sum(thick[y, a:c].mean() >= 0.6 for a, c in bands) >= 0.4 * len(bands)
+    ]
+    if not rules:
+        return 0
+    groups = np.split(np.array(rules), np.flatnonzero(np.diff(rules) > 1) + 1)
+    return int(groups[-1].max())
+
+
+def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> list[tuple[int, int]]:
+    """(top, bottom) of each entry written in one column band of a register body, top to bottom.
+
+    Real entries are not separated by ruled lines. Two things separate them: a blank gap, or the short underline a
+    patwari draws under each owner's name (the lines of Nastaʿlīq handwriting themselves often touch, so on the 2011
+    register the owner column had almost no blank rows). Underlines are found as horizontal runs over 40 % of the
+    band's width, used as separators and left out of the entries. Pieces much shorter than a written line (a row of
+    nuqtas, a loose stroke) are joined to the nearer neighbour instead of becoming entries of their own, and anything
+    under ``min_height`` px left after that is dropped. Positions are relative to the band.
+    """
+    ink = (band == 0).astype(np.uint8)
+    h, w = ink.shape
+    if h == 0 or w == 0:
+        return []
+    under = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(8, int(w * 0.4)), 1)))
+    underline_rows = under.any(axis=1)
+    profile = (ink & (1 - under)).sum(axis=1)
+    sep = underline_rows | (profile < min_ink_px)
+
+    runs: list[list[int]] = []
+    y = 0
+    while y < h:
+        if sep[y]:
+            y += 1
+            continue
+        start = y
+        while y < h and not sep[y]:
+            y += 1
+        if profile[start:y].sum() >= max(min_ink_px * 3, 0.002 * w * (y - start)):
+            runs.append([start, y])
+    if not runs:
+        return []
+
+    while len(runs) > 1:
+        heights = [b - a for a, b in runs]
+        typical = float(np.median(heights))
+        i = int(np.argmin(heights))
+        if heights[i] >= 0.4 * typical:
+            break
+        gap_up = runs[i][0] - runs[i - 1][1] if i > 0 else None
+        gap_down = runs[i + 1][0] - runs[i][1] if i + 1 < len(runs) else None
+        if gap_down is None or (gap_up is not None and gap_up <= gap_down):
+            if underline_rows[runs[i - 1][1] : runs[i][0]].any() and gap_down is not None:
+                runs[i + 1][0] = runs[i][0]  # never join across an underline when the other side is free
+            else:
+                runs[i - 1][1] = runs[i][1]
+        else:
+            if underline_rows[runs[i][1] : runs[i + 1][0]].any() and gap_up is not None:
+                runs[i - 1][1] = runs[i][1]
+            else:
+                runs[i + 1][0] = runs[i][0]
+        del runs[i]
+    # A leftover sliver (the end of a rule, a speck of dirt) is not an entry, wherever it sits.
+    return [(a, b) for a, b in runs if b - a >= min_height]
+
+
 def _drop_close(positions: list[int], min_gap: int = MIN_CELL_PX) -> list[int]:
     out: list[int] = []
     for p in positions:

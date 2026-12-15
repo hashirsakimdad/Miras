@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from backend.app.services.inference import RestorationService
-from backend.app.services.ocr_service import detect_columns, detect_grid
+from backend.app.services.ocr_service import detect_columns, detect_grid, find_header_bottom, split_text_lines
 from backend.tests.conftest import make_page
 
 COLUMNS = [40, 95, 180, 290, 360, 470, 555]
@@ -74,3 +74,64 @@ def test_real_2011_register_columns() -> None:
     inner = [61, 114, 164, 236, 274, 311, 379, 485, 527, 565, 603, 640]  # rules checked by eye on the photo
     assert all(any(abs(x - e) <= 4 for x in xs) for e in inner)
     assert len(xs) <= len(inner) + 2  # plus at most the two photo edges
+
+
+# --- Step 2: header and rows of a register body with no row rules -------------------------------------------
+
+
+def _entry(band: np.ndarray, top: int, height: int, rng: np.random.Generator, nuqtas: bool = True) -> None:
+    """A written entry: a busy band of strokes, dots just above it, like a line of Nastaʿlīq."""
+    w = band.shape[1]
+    for _ in range(25):
+        x, y = int(rng.integers(2, w - 8)), int(rng.integers(top, top + height - 3))
+        band[y : y + 3, x : x + int(rng.integers(3, 7))] = 0
+    if nuqtas:
+        for _ in range(4):
+            x = int(rng.integers(2, w - 4))
+            band[top - 4 : top - 2, x : x + 2] = 0
+
+
+def test_entries_split_by_gaps_and_underlines() -> None:
+    rng = np.random.default_rng(3)
+    band = np.full((200, 120), 255, np.uint8)
+    _entry(band, 10, 16, rng)  # blank gap below
+    _entry(band, 44, 16, rng)
+    band[61, 10:110] = 0  # underlined, and the next entry starts right under the underline
+    _entry(band, 66, 16, rng)
+    band[83, 5:115] = 0
+    _entry(band, 88, 16, rng, nuqtas=False)
+    band[150, 40:42] = 0  # a speck on its own
+    lines = split_text_lines(band)
+    assert len(lines) == 4
+    for (top, bottom), start in zip(lines, [10, 44, 66, 88], strict=True):
+        assert top <= start and bottom >= start + 14  # the dots above stay with their entry
+    assert all(not (top <= 61 < bottom) and not (top <= 83 < bottom) for top, bottom in lines)
+
+
+def test_empty_band_has_no_entries() -> None:
+    band = np.full((120, 80), 255, np.uint8)
+    band[50, 0:80] = 0  # only a rule
+    assert split_text_lines(band) == []
+
+
+def test_header_bottom_is_the_last_rule_across_the_columns() -> None:
+    page = _register(seed=2)
+    xs = detect_columns(page)
+    page[60, xs[0] : xs[-1]] = 0
+    page[95:97, xs[0] : xs[-1]] = 0
+    page[400, xs[0] : xs[-1]] = 0  # a total line near the foot is not the header
+    assert abs(find_header_bottom(page, xs) - 96) <= 2
+
+
+@pytest.mark.skipif(not REAL_PAGE.exists(), reason="real register crop is local only (data/ is not in git)")
+def test_real_2011_register_owner_entries() -> None:
+    from ml_pipeline.vision_cleanup.preprocess import sauvola_binarize
+
+    binary = sauvola_binarize(cv2.cvtColor(cv2.imread(str(REAL_PAGE)), cv2.COLOR_BGR2GRAY))
+    xs = detect_columns(binary)
+    top = find_header_bottom(binary, xs)
+    assert 183 <= top <= 192  # rule under the column numbers, checked by eye
+    owners = split_text_lines(binary[top + 2 :, xs[-2] + 3 : xs[-1] - 3])
+    assert len(owners) == 8  # eight underlined names in the owner column of this crop
+    khasra = split_text_lines(binary[top + 2 :, xs[6] + 3 : xs[7] - 3])
+    assert khasra[0][0] < 15  # 381, written on the first line of the entry
