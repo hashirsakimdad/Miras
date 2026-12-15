@@ -32,6 +32,24 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 3: rows from a real layout
+- **Status:** Step 3 of 4 done. Branch `fix/real-register-columns`.
+- **Summary:** `TableExtractor.extract()` now tries the real register layout first, then the old ruled grid.
+  `match_register_columns()` names columns by the form's order of narrow and wide columns (right to left: khewat,
+  khatooni, owner = first wide column, narrow share columns, wide cultivator, khasra, area), with proportion checks
+  (each share column ≥ 0.2× owner, khasra ≥ 0.35× owner). One row per owner entry; share read beside it; khewat
+  and khatooni written once and carried down to the holding's owners. A share that does not parse is flagged
+  low-confidence instead of dropping the page. Header rules must cross 70 % of columns (rejects Shajra box grids).
+  Underlines must be thin and not solid ink on both sides (a blot is not a separator). Area is not put on owner
+  rows (it belongs to the khasra); the clerk enters the Khasra total at sign-off.
+- **Tests / Verification:** 7 new tests (column naming; three non-register shapes; synthetic register page with
+  carried khewat 3,3,3,5,5; blot on one owner → that owner ILLEGIBLE + amber, neighbours untouched; real page 8
+  rows). Full suite 157 passed; ruff clean. 45 real pages: only the 2011 register takes this path (8 rows, one per
+  underlined name, every field low-confidence); Shajra and all 41 Wikimedia pages: none.
+- **Known limits:** the CRNN OCR reads real handwriting as junk (trained on printed synthetic text), so every cell
+  goes to the clerk; khasra and area are located but not read; layout learned from one low-res image. The machine
+  had ~1.4 GB free memory (Chrome), which killed full-pipeline runs on large photos and made model tests flaky once.
+
 ### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 2: header and entries
 - **Status:** Step 2 of 4 done. Branch `fix/real-register-columns`.
 - **Summary:** `find_header_bottom()` takes the lowest rule running across most column bands in the top 60 % of

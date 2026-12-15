@@ -34,6 +34,7 @@ COLUMN_WOBBLE_PX = 2  # sideways drift of a hand-ruled line
 CELL_INSET_PX = 3
 MIN_INK_RATIO = 0.004  # below this a cell is treated as blank
 MIN_DAMAGE_PX = 12  # ignore single-pixel slivers from the mask margin
+MAX_UNDERLINE_PX = 5  # thicker horizontal ink is a blot, not the line a patwari draws under a name
 
 
 class OCREngine(Protocol):
@@ -216,8 +217,9 @@ def find_header_bottom(binary: np.ndarray, xs: list[int], max_fraction: float = 
     """y of the rule closing the register's header block, or 0 when none is found.
 
     A Jamabandi rules its header (column titles and numbers) across the whole table, but not the entries below it.
-    A header rule is a row where horizontal ink runs across most of at least 40 % of the column bands; the lowest
-    such rule in the top ``max_fraction`` of the page is the header's bottom (a total line near the foot is not).
+    A header rule is a row where horizontal ink runs across most of at least 70 % of the column bands, narrow ones
+    included; the lowest such rule in the top ``max_fraction`` of the page is the header's bottom (a total line near
+    the foot is not). Box edges on a Shajra sheet stop at every gap between boxes, so they cross only about half.
     """
     if len(xs) < 2:
         return 0
@@ -229,7 +231,7 @@ def find_header_bottom(binary: np.ndarray, xs: list[int], max_fraction: float = 
     rules = [
         y
         for y in range(int(h * max_fraction))
-        if sum(thick[y, a:c].mean() >= 0.6 for a, c in bands) >= 0.4 * len(bands)
+        if sum(thick[y, a:c].mean() >= 0.6 for a, c in bands) >= 0.7 * len(bands)
     ]
     if not rules:
         return 0
@@ -253,6 +255,19 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
         return []
     under = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(8, int(w * 0.4)), 1)))
     underline_rows = under.any(axis=1)
+    # An underline is a thin stroke. A solid blot or stain can be just as wide: it is ink to keep inside an entry
+    # (where the damage mask flags it), not a separator.
+    # Its widest rows can pass as thin, so the rows 3 px outside the stroke are checked too: a slanted real underline
+    # can touch dense ink on one side (2011 register: at most 34 % ink 3 px out), a blot is solid on both (85 %+).
+    flagged = np.flatnonzero(underline_rows)
+    if flagged.size:
+        for group in np.split(flagged, np.flatnonzero(np.diff(flagged) > 1) + 1):
+            cols = np.flatnonzero(under[group].any(axis=0))
+            edge = [y for y in (group[0] - 3, group[-1] + 3) if 0 <= y < h]
+            solid = len(edge) == 2 and all(ink[y, cols].mean() > 0.5 for y in edge)
+            if group.size > MAX_UNDERLINE_PX or solid:
+                underline_rows[group] = False
+                under[group] = 0
     profile = (ink & (1 - under)).sum(axis=1)
     sep = underline_rows | (profile < min_ink_px)
 
@@ -315,6 +330,77 @@ def parse_land_area(text: str) -> LandArea | None:
     return LandArea(kanal=int(values[0]), marla=int(values[1]), sarsahi=values[2])
 
 
+Band = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class RegisterColumns:
+    """Where the fields sit on a real Jamabandi page (x ranges, left to right). ``None``: not on this photo."""
+
+    owner: Band
+    share: Band
+    khasra: Band
+    khatooni: Band | None = None
+    khewat: Band | None = None
+    area: Band | None = None
+
+
+def match_register_columns(xs: list[int]) -> RegisterColumns | None:
+    """Name the columns of a *Register Haqdaran Zameen* from their widths, or ``None`` when the layout does not fit.
+
+    Read right to left the form runs: 1 khewat, 2 khatooni, 3(الف) owner with description, 3(ب)… narrow share
+    columns, 4 cultivator, 5 khasra, 6 area (one or two narrow columns), 7 irrigation, then rent, demand, remarks.
+    The header words are often too faint to read, but the order of narrow and wide columns is reliable: at most
+    two narrow columns (khewat, khatooni) at the right, then the owner column, the first wide one; then narrow share
+    columns; then the wide cultivator column. (Owner and cultivator columns can be equally wide, so "widest" is not
+    used.) A Shajra sheet of boxes also alternates wide and narrow; ``find_header_bottom`` is what rejects it.
+    A photo may cut off the outer columns (khewat, khatooni), and those fields are then left for the clerk.
+    Anything that does not follow this shape gets no columns at all: a wrong guess would put names in number fields.
+    """
+    if len(xs) < 7:
+        return None
+    bands: list[Band] = list(zip(xs[:-1], xs[1:], strict=True))[::-1]  # right to left
+    widths = [c - a for a, c in bands]
+    wide = 0.6 * max(widths)
+    o = next((i for i, w in enumerate(widths) if w >= wide), None)
+    if o is None or o > 2:
+        return None  # at most khewat and khatooni (both narrow) stand right of the owner column
+    owner_w = widths[o]
+    right = bands[:o][::-1]  # outward from the owner column: khatooni, then khewat
+    i = o + 1
+    shares: list[Band] = []
+    while i < len(bands) and widths[i] < 0.6 * owner_w:
+        shares.append(bands[i])
+        i += 1
+    if not shares or i >= len(bands):
+        return None  # no share columns, or no wide cultivator column after them
+    i += 1  # the cultivator column (not read)
+    # Proportions of the form (2011 register: owner 107 px, shares 36-43, khasra 67). Frames, border rules and
+    # calligraphy panels on non-register pages fit the narrow/wide order by chance, but with hairline "columns"
+    # (a double border line, 24 px) or one huge "share" span; those are not a register.
+    if any(c - a < 0.2 * owner_w for a, c in shares) or shares[0][1] - shares[-1][0] > 2 * owner_w:
+        return None
+    if i >= len(bands) or widths[i] < 0.35 * owner_w:
+        return None  # khasra numbers need a real column
+    khasra = bands[i]
+    area: Band | None = None
+    i += 1
+    parts: list[Band] = []
+    while i < len(bands) and widths[i] <= khasra[1] - khasra[0] and len(parts) < 2:
+        parts.append(bands[i])
+        i += 1
+    if parts:
+        area = (parts[-1][0], parts[0][1])
+    return RegisterColumns(
+        owner=bands[o],
+        share=(shares[-1][0], shares[0][1]),
+        khatooni=right[0] if len(right) >= 1 else None,
+        khewat=right[1] if len(right) >= 2 else None,
+        khasra=khasra,
+        area=area,
+    )
+
+
 @dataclass
 class CellReading:
     text: str
@@ -370,6 +456,9 @@ class TableExtractor:
         return CellReading(text.strip(), conf, False, touches, lost)
 
     def extract(self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray) -> JamabandiRecord:
+        register = self._extract_register(restored, mask, unrestored)
+        if register is not None:
+            return register
         ys, xs = detect_grid(restored)
         if len(ys) < 2 or len(xs) < 2:
             log.info("No ruled table detected; clerk enters rows manually")
@@ -397,20 +486,8 @@ class TableExtractor:
                     w=max(1, right - left - 2 * CELL_INSET_PX),
                     h=max(1, bottom - top - 2 * CELL_INSET_PX),
                 )
-                row.cells[field] = box
                 cell = self._read_cell(restored, mask, unrestored, box)
-                if cell.blank:
-                    continue
-                any_content = True
-                if cell.touches_damage:
-                    row.reconstructed_flags.append(field)
-                if cell.unrestored:
-                    row.illegible_fields.append(field)
-                elif cell.confidence < self.min_confidence:
-                    row.low_confidence_fields.append(field)
-                self._assign(row, field, cell)
-                if not cell.unrestored:
-                    raw_text[field] = cell.text
+                any_content |= self._fill(row, field, box, cell, raw_text)
             if any_content:
                 if self.row_parser is not None:
                     self.row_parser.apply(row, raw_text)
@@ -424,6 +501,101 @@ class TableExtractor:
                 len(rows),
             )
             return JamabandiRecord()
+        return JamabandiRecord(rows=rows)
+
+    def _fill(self, row: JamabandiRow, field: str, box: CellBox, cell: CellReading, raw_text: dict[str, str]) -> bool:
+        """Put one cell into the row with its flags (Core Rules 2 & 3). False when the cell is blank."""
+        row.cells[field] = box
+        if cell.blank:
+            return False
+        if cell.touches_damage:
+            row.reconstructed_flags.append(field)
+        if cell.unrestored:
+            row.illegible_fields.append(field)
+        elif cell.confidence < self.min_confidence:
+            row.low_confidence_fields.append(field)
+        self._assign(row, field, cell)
+        if not cell.unrestored:
+            raw_text[field] = cell.text
+        return True
+
+    def _extract_register(
+        self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray
+    ) -> JamabandiRecord | None:
+        """Read a real register: ruled header, column rules often broken, no rules between entries.
+
+        One row per entry in the owner column. Its share is what is written in the share columns beside it; the
+        khewat and khatooni numbers are written once, on the first owner of the holding, and carried down to the
+        owners below until the next number. Area is written per khasra, not per owner, so it is not put on owner
+        rows here (the clerk enters the Khasra total at sign-off). Returns ``None`` when the page does not have this
+        layout, so the ruled-grid reader can try.
+        """
+        xs = detect_columns(restored)
+        layout = match_register_columns(xs)
+        if layout is None:
+            return None
+        top = find_header_bottom(restored, xs)
+        if top == 0:
+            return None  # every register form rules its header; a page without one is not this layout
+        body = top + CELL_INSET_PX
+
+        def entries(band: Band | None) -> list[CellBox]:
+            if band is None:
+                return []
+            x0, x1 = band[0] + CELL_INSET_PX, band[1] - CELL_INSET_PX
+            if x1 <= x0:
+                return []
+            return [
+                CellBox(x=x0, y=body + a, w=x1 - x0, h=max(1, b - a))
+                for a, b in split_text_lines(restored[body:, x0:x1])
+            ]
+
+        owners = entries(layout.owner)
+        if not owners:
+            return None
+        # A written number is not much shorter than a written line; the slanted end of an owner's underline running into
+        # the khatooni column is a sliver, and taking it as a new number would end the carry-down early.
+        min_h = 0.35 * float(np.median([b.h for b in owners]))
+        carried = {
+            field: [(box, self._read_cell(restored, mask, unrestored, box)) for box in entries(band) if box.h >= min_h]
+            for field, band in (("khewat_no", layout.khewat), ("khatooni_no", layout.khatooni))
+        }
+        sx0, sx1 = layout.share[0] + CELL_INSET_PX, layout.share[1] - CELL_INSET_PX
+
+        rows: list[JamabandiRow] = []
+        texts: list[dict[str, str]] = []
+        for i, owner_box in enumerate(owners):
+            row = JamabandiRow(row_id=f"r{i:03d}")
+            raw_text: dict[str, str] = {}
+            self._fill(
+                row, "owner_details", owner_box, self._read_cell(restored, mask, unrestored, owner_box), raw_text
+            )
+            if sx1 > sx0:
+                share_box = CellBox(x=sx0, y=owner_box.y, w=sx1 - sx0, h=owner_box.h)
+                share_cell = self._read_cell(restored, mask, unrestored, share_box)
+                self._fill(row, "share_fraction", share_box, share_cell, raw_text)
+                # Real share columns hold more than the fraction (sub-shares, marks). What does not read as a share
+                # stays on the row for the clerk to check, instead of the whole page being thrown away.
+                if (
+                    row.share_fraction
+                    and row.share_value is None
+                    and not share_cell.unrestored
+                    and "share_fraction" not in row.low_confidence_fields
+                ):
+                    row.low_confidence_fields.append("share_fraction")
+            for field, found in carried.items():
+                # the number written last at or above this owner's line (a little slack: it may sit a bit lower)
+                above = [
+                    (box, cell) for box, cell in found if box.y <= owner_box.y + owner_box.h // 2 and not cell.blank
+                ]
+                if above:
+                    box, cell = above[-1]
+                    self._fill(row, field, box, cell, raw_text)
+            if self.row_parser is not None:
+                self.row_parser.apply(row, raw_text)
+            rows.append(row)
+            texts.append(raw_text)
+        log.info("Read %d owner entries from a register page (%d columns)", len(rows), len(xs) - 1)
         return JamabandiRecord(rows=rows)
 
     def _looks_like_register(self, texts: list[dict[str, str]], n_columns: int) -> bool:
