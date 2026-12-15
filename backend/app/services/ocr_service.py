@@ -28,6 +28,9 @@ log = logging.getLogger(__name__)
 DEFAULT_COLUMNS: tuple[str, ...] = ("khewat_no", "khatooni_no", "owner_details", "share_fraction", "land_area")
 LINE_FRACTION = 0.5  # a ruled line must span at least half the page (after closing small gaps)
 MIN_CELL_PX = 14
+COLUMN_COVERAGE = 0.3  # a broken column rule must cover this much of the page height, gaps allowed
+COLUMN_MAX_SKEW_DEG = 2.0  # slant of a phone photo that column detection straightens out
+COLUMN_WOBBLE_PX = 2  # sideways drift of a hand-ruled line
 CELL_INSET_PX = 3
 MIN_INK_RATIO = 0.004  # below this a cell is treated as blank
 MIN_DAMAGE_PX = 12  # ignore single-pixel slivers from the mask margin
@@ -149,6 +152,64 @@ def _table_lines(
     if len(keep_x) < 2 or len(keep_y) < 2:
         return ys, xs
     return keep_y, keep_x
+
+
+def detect_columns(
+    binary: np.ndarray,
+    min_coverage: float = COLUMN_COVERAGE,
+    max_skew_deg: float = COLUMN_MAX_SKEW_DEG,
+) -> list[int]:
+    """Column rules of a register whose vertical lines are faint, photocopied or cut by handwriting.
+
+    ``detect_grid`` wants each rule to run unbroken over half the page, which a real Jamabandi photo rarely gives:
+    on the 2011 register crop it found only the frame. Here short vertical pieces are kept (anything at least
+    ``max(12, h // 30)`` px tall, longer than most letter strokes) and a column is an x-position where such pieces
+    cover at least ``min_coverage`` of the page height, gaps allowed. Single letters (alif, kaf) also leave short
+    pieces, but they do not line up down the page, so their coverage stays low.
+
+    Phone photos are rarely square to the page, so small slants up to ``max_skew_deg`` are tried and the one where
+    the pieces line up best is used. Positions are x at the page's mid-height, left to right.
+    """
+    ink = (binary == 0).astype(np.uint8) * 255
+    h, w = ink.shape
+    piece = max(12, h // 30)
+    vert = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, piece)))
+    if not vert.any():
+        return []
+    widen = np.ones((1, 2 * COLUMN_WOBBLE_PX + 1), np.uint8)  # hand-ruled lines wander a pixel or two
+
+    best_cov: np.ndarray | None = None
+    best_raw: np.ndarray | None = None
+    best_score = -1.0
+    for deg in np.arange(-max_skew_deg, max_skew_deg + 1e-9, 0.25):
+        t = float(np.tan(np.radians(deg)))
+        shear = np.float32([[1, -t, t * h / 2], [0, 1, 0]])  # straightens a line of slope t, fixed at mid-height
+        straight = cv2.warpAffine(vert, shear, (w, h), flags=cv2.INTER_NEAREST, borderValue=0)
+        cov = (cv2.dilate(straight, widen) > 0).sum(axis=0) / h
+        score = float((cov**2).sum())  # aligned pieces pile into a few tall peaks
+        if score > best_score:
+            best_score, best_cov = score, cov
+            best_raw = (straight > 0).sum(axis=0).astype(np.float64)
+    assert best_cov is not None and best_raw is not None
+
+    above = np.flatnonzero(best_cov >= min_coverage)
+    if above.size == 0:
+        return []
+    peaks: list[tuple[int, float]] = []
+    for group in np.split(above, np.flatnonzero(np.diff(above) > 1) + 1):
+        # Found with the sideways allowance, placed by the line's own pixels: a letter beside the rule widens the
+        # allowance plateau to one side and would pull its center off the line.
+        core = group[best_raw[group] >= 0.5 * best_raw[group].max()]
+        x = float((core * best_raw[core]).sum() / best_raw[core].sum())
+        peaks.append((int(round(x)), float(best_cov[group].max())))
+    out: list[tuple[int, float]] = []
+    for x, cov in peaks:  # two peaks closer than a cell: keep the stronger line
+        if out and x - out[-1][0] < MIN_CELL_PX:
+            if cov > out[-1][1]:
+                out[-1] = (x, cov)
+            continue
+        out.append((x, cov))
+    return [x for x, _ in out]
 
 
 def _drop_close(positions: list[int], min_gap: int = MIN_CELL_PX) -> list[int]:

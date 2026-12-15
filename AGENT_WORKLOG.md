@@ -32,6 +32,20 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 1: broken column rules
+- **Status:** Step 1 of 4 done. Branch `fix/real-register-columns`.
+- **Why:** first real Jamabandi image (a 2011 *Register Haqdaran Zameen* cropped from YouTube thumbnails, plus a torn
+  pre-Partition Shajra sheet from Reddit; local only in `data/real/web_2026-12-15/`) gave 0 rows. Real registers
+  have faint column rules broken by handwriting, no row rules, and ~10 columns; the reader assumed a full grid of
+  unbroken lines and 5 columns. Pixel lock held on all pages.
+- **Summary:** `detect_columns()` in `ocr_service.py` finds column rules from short vertical pieces that line up
+  down the page (coverage ≥ 30 % of the height, gaps allowed), tries slants up to ±2° for tilted phone photos, and
+  places each rule by its own pixels. Not wired into `TableExtractor` yet; that comes with step 2 (rows from
+  handwriting gaps), then step 3 (real Punjab column order) and step 4 (synthetic pages in the real layout).
+- **Tests / Verification:** 6 new tests (broken rules, ±1.5° slant, text with no rules, same result as `detect_grid`
+  on a fully ruled table, real crop when present). Full suite 146 passed; ruff clean. On the real 2011 crop all 12
+  inner rules are found (old detector: frame only). Wikimedia non-table pages: 0–2 lines, photo edges only.
+
 ### 2026-12-14 — ML / Backend (Claude Code) — Auditor fix, real-photo run, Docker Compose + CI
 - **Status:** Done, except the Docker image build (not tested: Docker Desktop does not start on this machine).
 - **Summary:**
