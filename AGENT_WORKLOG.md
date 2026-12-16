@@ -418,3 +418,24 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 - Same held-out test lines as run 1 (`compare.json`, new / run 1 / old synthetic-tuned): NUST 5.95 / 6.09 / 10.16 %, PUCIT 7.29 / 7.38 / 9.33 %, UNHD 8.04 / 7.30 / 9.37 %, forms (4 lines only) 3.64 / 4.47 / 8.85 %. Line-weighted over the four shared sets, both runs come to about 6.9 %, a tie. OUHD-L test: 4.59 % (old model 7.25 %).
 - Overfit check: train CER 1.75 % vs val 5.23 % at the end; val loss lowest at epoch 36 (0.259), 0.267 at the end. About the same as run 1.
 - Saved locally as `checkpoints/ocr_crnn_real_v2.pth` (not committed). The backend still loads the old `checkpoints/ocr_crnn_best.pth`; the switch waits for the Colab run, so all three can be compared at once.
+
+### 2026-12-16 (evening): real handwritten numbers for register cells, in progress (paused for a restart)
+
+- **Why:** on synthetic register pages (test only), run 2 reads names at 32 % CER and khewat/khatooni numbers at
+  96-99 % CER; the old cell-tuned model reads numbers at 3-5 %. Real Urdu line sets have almost no numbers, so the
+  app stays on `checkpoints/ocr_crnn_best.pth` until a real-data model can read numbers.
+- **Done:** `ml_pipeline/ocr/prepare_numbers.py` (commit `4179d10`): CVL digit strings (CC BY-NC 4.0) and MathWriting
+  human inks with plain-number labels (CC BY-NC-SA 4.0) -> line images + `numbers.ocr.csv`; manifests may carry a
+  `split` column. Tests pass. Push failed (network busy); push again.
+- **Rejected:** UFPR "numeral strings" (built from NIST digits: synthetic); ORAND-CAR (by request only, not asked).
+- **Owner decision (2026-12-16):** real single Urdu digits (UHaT, PMU-UD) may be placed side by side to build numbers.
+  The "/" and "-" come from MathWriting's real human symbols. Built numbers are for training only; numbers are tested
+  on whole real strings (CVL eval, MathWriting test).
+- **Downloads (all under git-ignored `data/real_ocr/`; resume with `curl -C -`):**
+  - `cvl_strings/cvl-strings-train.zip` complete; `cvl-strings-eval.zip` (83 MB, Zenodo 1492173) partial.
+  - `mathwriting_dl/mathwriting-2024.tgz` (2.9 GB, storage.googleapis.com/mathwriting_data/) partial.
+  - `uhat/data.zip` (33 MB, Zenodo 3670611, CC BY 4.0) partial. PMU-UD (UCI 469, CC BY 4.0) not yet found.
+- **Next:** finish downloads -> write the digit-joining step (UHaT digits + MathWriting `/`, `-`) with tests -> run
+  `prepare_numbers` -> upload as a private Kaggle dataset -> fine-tune run 2 (`checkpoints/ocr_crnn_real_v2.pth`) on
+  real lines + numbers -> compare with the old model on register cells (names must not get worse) -> switch the app
+  if better. Colab run still pending.
