@@ -19,6 +19,7 @@ import {
   type Field,
   type FieldColumn,
   type FieldFlag,
+  KHASRA_TOTAL,
   type LandRecord,
   type Page,
   type PipelineStep,
@@ -50,6 +51,16 @@ type ApiRow = {
   cells: Record<string, ApiBox>;
   verified_fields: string[];
 };
+type ApiFlags = { reconstructed_flags: string[]; illegible_fields: string[]; low_confidence_fields: string[] };
+type ApiKhasraLine = ApiFlags & {
+  line_id: string;
+  khewat_no: string;
+  khasra_no: string;
+  area: ApiArea;
+  is_total: boolean;
+  cells: Record<string, ApiBox>;
+  verified_fields: string[];
+};
 type ApiCheck = { name: string; status: "pass" | "fail" | "incomplete"; message: string; row_ids: string[] };
 type ApiDoc = {
   id: string;
@@ -61,7 +72,7 @@ type ApiDoc = {
   model_used: boolean;
   mask_ratio: number;
   locked_tiles: unknown[];
-  record: { rows: ApiRow[]; khasra_total: ApiArea | null } | null;
+  record: { rows: ApiRow[]; khasra_total: ApiArea | null; khasra_lines?: ApiKhasraLine[] } | null;
   audit: {
     status: "pass" | "fail" | "incomplete";
     checks: ApiCheck[];
@@ -71,14 +82,16 @@ type ApiDoc = {
   signoff: { clerk_name: string; signed_at: string; sha256: string } | null;
 };
 
-const KEYS: Record<FieldColumn, keyof ApiRow> = {
+// Owner-row columns; khasra lines are mapped on their own in toPage.
+type RowColumn = Exclude<FieldColumn, "khasra" | "khasra_area">;
+const KEYS: Record<RowColumn, keyof ApiRow> = {
   khewat: "khewat_no",
   khatooni: "khatooni_no",
   owner: "owner_details",
   share: "share_fraction",
   area: "land_area",
 };
-const COLUMNS = Object.keys(KEYS) as FieldColumn[];
+const COLUMNS = Object.keys(KEYS) as RowColumn[];
 const ILLEGIBLE = "[ILLEGIBLE — MANUAL ENTRY REQUIRED]";
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -181,7 +194,7 @@ function toFraction(x: number): string {
 
 // ---------------------------------------------------------------- document -> page
 
-function flagFor(row: ApiRow, key: string, mathErrors: Map<string, string>, fid: string): FieldFlag {
+function flagFor(row: ApiFlags, key: string, mathErrors: Map<string, string>, fid: string): FieldFlag {
   if (row.illegible_fields.includes(key)) return "illegible";
   if (mathErrors.has(fid)) return "math_error";
   if (row.reconstructed_flags.includes(key)) return "reconstructed";
@@ -201,7 +214,14 @@ function mathErrorsOf(doc: ApiDoc): Map<string, string> {
   const out = new Map<string, string>();
   for (const check of doc.audit?.checks ?? []) {
     if (check.status !== "fail") continue;
-    const column: FieldColumn | null = check.name.startsWith("share")
+    // Khasra checks name khasra lines: a sum that fails flags both cells of its lines (a wrong total marker is
+    // fixed in the khasra cell), an area out of bounds only the area.
+    if (check.name === "khasra_sum" || check.name === "khasra_bounds") {
+      const keys = check.name === "khasra_sum" ? ["khasra_no", "area"] : ["area"];
+      for (const lineId of check.row_ids) for (const key of keys) out.set(`${lineId}:${key}`, check.message);
+      continue;
+    }
+    const column: RowColumn | null = check.name.startsWith("share")
       ? "share"
       : check.name === "khasra_total" || check.name === "unit_bounds"
         ? "area"
@@ -239,6 +259,35 @@ function toPage(doc: ApiDoc, scanSha256 = ""): Page {
     }
   });
 
+  (doc.record?.khasra_lines ?? []).forEach((line, i) => {
+    for (const [column, key] of [
+      ["khasra", "khasra_no"],
+      ["khasra_area", "area"],
+    ] as const) {
+      const fid = `${line.line_id}:${key}`;
+      const value =
+        column === "khasra" ? (line.is_total ? KHASRA_TOTAL : line.khasra_no) : formatArea(line.area) || "0-0-0";
+      const flag = flagFor(line, key, mathErrors, fid);
+      const box = line.cells[key];
+      fields.push({
+        id: fid,
+        row: i + 1,
+        column,
+        ocrValue: value,
+        restoredValue: value,
+        finalValue: line.verified_fields.includes(key) ? value : undefined,
+        flag,
+        confidence: flag === "unsure" ? 0.5 : 1,
+        reason: flag === "math_error" ? mathErrors.get(fid) : REASONS[flag] || undefined,
+        bbox: box ? [box.x, box.y, box.w, box.h] : [0, 0, 0, 0],
+        line: line.line_id,
+        khewat: line.khewat_no,
+        total: line.is_total,
+      });
+    }
+  });
+
+  const khasraSums = doc.audit?.checks.filter((c) => c.name === "khasra_sum") ?? [];
   const shareChecks = doc.audit?.checks.filter((c) => c.name === "share_sum") ?? [];
   const shareOk = shareChecks.length > 0 && shareChecks.every((c) => c.status === "pass");
   const shareTotal = rows.reduce((sum, r) => sum + (r.share_value ?? 0), 0);
@@ -274,6 +323,9 @@ function toPage(doc: ApiDoc, scanSha256 = ""): Page {
       shareOk,
       area,
       areaOk: doc.audit?.checks.some((c) => c.name === "khasra_total" && c.status === "pass") ?? false,
+      khasraSums: khasraSums.length
+        ? { pass: khasraSums.filter((c) => c.status === "pass").length, total: khasraSums.length }
+        : undefined,
       notes: [
         ...(doc.audit?.notes ?? []),
         ...(doc.audit?.llm_notes ? [`LLM (advisory): ${doc.audit.llm_notes}`] : []),
@@ -527,9 +579,29 @@ export async function sealRecord(
     }
     return next;
   });
+  // Khasra lines: a khasra cell left empty or set to the total word makes the line the holding's total.
+  const khasraLines = (doc.record?.khasra_lines ?? []).map((line) => {
+    const next: ApiKhasraLine = { ...line, verified_fields: [...line.verified_fields] };
+    const khasra = finals.get(`${line.line_id}:khasra_no`);
+    if (khasra !== undefined) {
+      const text = khasra.trim();
+      next.is_total = text === "" || text === KHASRA_TOTAL;
+      next.khasra_no = next.is_total ? "" : text;
+      if (!next.verified_fields.includes("khasra_no")) next.verified_fields.push("khasra_no");
+    }
+    const area = finals.get(`${line.line_id}:area`);
+    if (area !== undefined) {
+      next.area = parseArea(area);
+      if (!next.verified_fields.includes("area")) next.verified_fields.push("area");
+    }
+    return next;
+  });
   const khasraTotal = payload.khasraTotal?.trim() ? parseArea(payload.khasraTotal) : doc.record?.khasra_total ?? null;
 
-  await call<ApiDoc>(`/${id}/rows`, json({ rows, khasra_total: khasraTotal, editor: clerk }, "PUT"));
+  await call<ApiDoc>(
+    `/${id}/rows`,
+    json({ rows, khasra_total: khasraTotal, khasra_lines: khasraLines, editor: clerk }, "PUT"),
+  );
   const audited = await call<ApiDoc>(`/${id}/audit`, { method: "POST" });
   if (audited.audit?.status !== "pass") {
     const problems = (audited.audit?.checks ?? []).filter((c) => c.status !== "pass").map((c) => c.message);

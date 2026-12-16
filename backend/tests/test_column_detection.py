@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.app.schemas.document import ILLEGIBLE
+from backend.app.schemas.document import ILLEGIBLE, LandArea
 from backend.app.services.inference import RestorationService
 from backend.app.services.ocr_service import (
     TableExtractor,
@@ -207,10 +207,11 @@ class RegisterOCR:
 
     def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
         w = cell_gray.shape[1] + 6
-        if abs(w - 60) < 10:
+        if abs(w - 60) < 6:
             n, _ = cv2.connectedComponents((cell_gray < 128).astype(np.uint8))
             return str(n - 1), 0.95
-        best = min({80: "12", 300: "احمد ولد علی", 140: "1/2"}.items(), key=lambda kv: abs(kv[0] - w))
+        # a share is read from the one share column it is written in (70 px), not across both
+        best = min({80: "12", 300: "احمد ولد علی", 70: "1/2"}.items(), key=lambda kv: abs(kv[0] - w))
         return best[1], 0.95
 
 
@@ -280,7 +281,7 @@ def test_synthetic_register_pages_read_by_structure(seed: int) -> None:
     from ml_pipeline.dataset_gen.synthesize_register import make_register_page
     from ml_pipeline.evaluation.register_reading_eval import score_page
 
-    page = make_register_page(np.random.default_rng(seed), seed=seed)
+    page = make_register_page(np.random.default_rng(seed), seed=seed, two_line_rate=0.0)
     assert page.truth and page.header_bottom > 0
     score = score_page(page)
     n = score["owners"]
@@ -294,3 +295,119 @@ def test_column_seen_only_through_the_wobble_allowance_does_not_crash() -> None:
     for y in range(0, 300, 2):  # a dotted, slightly jagged rule: no single pixel column holds a long piece
         page[y, 100 + (y // 2) % 3] = 0
     detect_columns(page)  # used to fail converting NaN to int
+
+
+def test_column_rule_pieces_are_erased_but_writing_near_them_stays() -> None:
+    from backend.app.services.ocr_service import _erase_column_rules
+
+    page = np.full((600, 300), 255, np.uint8)
+    page[:, 101:103] = 0  # a column rule, drifting a pixel
+    page[200:260, 98:100] = 0  # a broken piece of it, 3 px off
+    page[300:310, 120:140] = 0  # writing beside the rule
+    page[300:340, 200:203] = 0  # a tall letter stroke well away from any rule
+    out = _erase_column_rules(page, [102])
+    assert (out[:, 95:110] == 0).sum() == 0
+    assert (out[300:310, 120:140] == 0).all() and (out[300:340, 200:203] == 0).all()
+
+
+def test_phone_sized_register_page_reads_like_a_small_one() -> None:
+    """A page photographed whole by a phone (about twice the size the limits were tuned at) is laid out shrunk."""
+    from ml_pipeline.dataset_gen.synthesize_register import make_register_page
+    from ml_pipeline.evaluation.register_reading_eval import score_page
+
+    page = make_register_page(np.random.default_rng(7000), seed=7000, scale=4.5, two_line_rate=0.0)
+    assert page.image.shape[1] > 3500
+    score = score_page(page)
+    n = score["owners"]
+    assert score["rows"] <= n + 1 and score["owner"] == n and score["share"] == n
+    assert score["khewat"] >= n - 1 and score["khatooni"] >= n - 1
+
+
+# --- Two-line owner entries ------------------------------------------------------------------------------------
+
+CRNN_WEIGHTS = Path(__file__).resolve().parents[2] / "checkpoints" / "ocr_crnn_best.pth"
+
+
+def test_continuation_words_decide_two_line_entries() -> None:
+    from backend.app.services.ocr_service import continues_entry
+
+    assert continues_entry("محمد ابراہیم ولد محمد اسلم", "قوم سید سکنہ دیہہ")  # the description carries on
+    assert continues_entry("فتح محمد ولد", "سردار خان قوم گجر")  # the first line ends on a relation word
+    assert not continues_entry("آفتاب عالم", "حاجی زینب")  # a new owner starts with a name
+    assert not continues_entry("", "قوم سید")
+
+
+def test_owner_lines_allow_a_join_only_without_an_underline() -> None:
+    from backend.app.services.ocr_service import owner_lines
+
+    band = np.full((140, 300), 255, np.uint8)
+    for top in (10, 32, 90):  # three lines of writing, the first two close together
+        for x in range(20, 280, 12):
+            band[top : top + 18, x : x + 6] = 0
+    band[62:64, 15:290] = 0  # an underline under the second line
+    lines, links = owner_lines(band)
+    assert len(lines) == 3
+    assert links == ["maybe", ""]
+
+
+def test_touching_lines_are_cut_apart_but_kept_as_one_entry() -> None:
+    from backend.app.services.ocr_service import owner_lines
+
+    band = np.full((200, 300), 255, np.uint8)
+    for top, height in ((10, 20), (60, 20), (82, 20), (140, 20)):  # the 2nd and 3rd lines touch below
+        for x in range(20, 280, 12):
+            band[top : top + height, x : x + 6] = 0
+        band[top + height // 2, 20:280] = 0  # a stroke joining the letters, so each line is solid in the middle
+    for x in (60, 150, 240):  # descenders of line 2 meet line 3
+        band[78:84, x : x + 4] = 0
+    band[50:52, 15:290] = 0  # underline under the first line
+    lines, links = owner_lines(band)
+    assert len(lines) == 4
+    assert links[1] == "same"
+
+
+@pytest.mark.skipif(not CRNN_WEIGHTS.exists(), reason="trained OCR weights are local only")
+def test_names_written_on_two_lines_are_one_owner_each() -> None:
+    from backend.app.services.ocr_service import CRNNEngine
+    from ml_pipeline.dataset_gen.synthesize_register import make_register_page
+    from ml_pipeline.evaluation.register_reading_eval import score_page
+
+    page = make_register_page(np.random.default_rng(5000), seed=5000, two_line_rate=0.8)
+    two = sum(t.owner_lines == 2 for t in page.truth)
+    assert two >= 3
+    score = score_page(page, CRNNEngine(CRNN_WEIGHTS))
+    n = score["owners"]
+    assert score["rows"] <= n + 1 and score["owner"] >= n - 1
+
+
+def test_area_from_its_parts() -> None:
+    from backend.app.services.ocr_service import _area_from_parts
+
+    assert _area_from_parts(["۴", "۱۲"]) == LandArea(kanal=4, marla=12)
+    assert _area_from_parts(["4", ""]) == LandArea(kanal=4)
+    assert _area_from_parts(["4-12"]) == LandArea(kanal=4, marla=12)
+    assert _area_from_parts(["4 1", "2"]) is None  # one part holds one number
+    assert _area_from_parts(["4.5", "2"]) is None
+
+
+def test_rule_pieces_go_but_digits_beside_the_rule_stay() -> None:
+    from backend.app.services.ocr_service import _without_rule_pieces
+
+    ink = np.zeros((60, 40), np.uint8)
+    ink[5:20, 19:21] = 1  # a piece of the rule at x = 20
+    ink[30:44, 26:28] = 1  # a "1" written 6 px off the rule
+    ink[50:53, 10:30] = 1  # a stroke across the rule is not a piece of it
+    out = _without_rule_pieces(ink, [20])
+    assert not out[5:20].any() and out[30:44].sum() == ink[30:44].sum() and out[50:53].sum() == ink[50:53].sum()
+
+
+def test_khasra_lines_and_totals_are_found_in_their_holdings() -> None:
+    from ml_pipeline.dataset_gen.synthesize_register import make_register_page
+    from ml_pipeline.evaluation.khasra_reading_eval import score_page
+
+    for seed in (5000, 5003):
+        page = make_register_page(np.random.default_rng(seed), seed=seed)
+        res = score_page(page)
+        assert res["totals"] >= 1
+        assert res["found"] == res["lines"] and res["total"] >= res["lines"] - 1, res
+        assert res["placed"] >= res["lines"] - 1, res

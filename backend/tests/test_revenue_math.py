@@ -3,7 +3,7 @@ from fractions import Fraction
 import pytest
 
 from backend.app.agents import revenue_math as rm
-from backend.app.schemas.document import ILLEGIBLE, JamabandiRow, LandArea
+from backend.app.schemas.document import ILLEGIBLE, JamabandiRow, KhasraLine, LandArea
 
 
 def row(
@@ -106,3 +106,43 @@ def test_terminology_suggestions_never_rewrite_values() -> None:
     found = rm.find_terminology([r])
     assert {(t.original, t.normalized) for t in found} == {("موضعہ", "موضع"), ("virasat", "Wirasat")}
     assert r.owner_details == "احمد ولد علی، موضعہ کوٹلی، virasat"
+
+
+def khasra(lid: str, kanal: int, marla: int, khewat: str = "7", total: bool = False, **kw) -> KhasraLine:
+    return KhasraLine(line_id=lid, khewat_no=khewat, area=LandArea(kanal=kanal, marla=marla), is_total=total, **kw)
+
+
+def test_khasra_lines_sum_to_the_written_total() -> None:
+    # 3-15 + 2-10 = 6-5 (20 marla carry into a kanal).
+    checks, notes = rm.check_khasra_lines([khasra("k0", 3, 15), khasra("k1", 2, 10), khasra("k2", 6, 5, total=True)])
+    assert [c.status for c in checks] == ["pass", "pass"] and not notes
+    checks, _ = rm.check_khasra_lines([khasra("k0", 3, 15), khasra("k1", 2, 10), khasra("k2", 6, 6, total=True)])
+    bad = [c for c in checks if c.name == "khasra_sum"][0]
+    assert bad.status == "fail" and "short by 0K-1M-0S" in bad.message and bad.row_ids == ["k0", "k1", "k2"]
+
+
+def test_khasra_totals_per_holding_and_section() -> None:
+    lines = [
+        khasra("k0", 1, 0),
+        khasra("k1", 1, 0, total=True),
+        khasra("k2", 2, 0),  # a second khatooni in the same holding, with its own total
+        khasra("k3", 3, 0),
+        khasra("k4", 5, 0, total=True),
+        khasra("k5", 4, 0, khewat="8"),  # no total written: a note, not a failure
+    ]
+    checks, notes = rm.check_khasra_lines(lines)
+    assert [c.status for c in checks if c.name == "khasra_sum"] == ["pass", "pass"]
+    assert len(notes) == 1 and "Khewat 8" in notes[0] and "4K-0M-0S" in notes[0]
+
+
+def test_khasra_area_out_of_bounds_and_illegible() -> None:
+    checks, _ = rm.check_khasra_lines([khasra("k0", 1, 25), khasra("k1", 2, 5, total=True)])
+    assert checks[0].name == "khasra_bounds" and checks[0].status == "fail" and checks[0].row_ids == ["k0"]
+    unread = khasra("k0", 0, 0, illegible_fields=["area"])
+    checks, _ = rm.check_khasra_lines([unread, khasra("k1", 2, 5, total=True)])
+    assert [c.status for c in checks if c.name == "khasra_sum"] == ["incomplete"]
+    unread.verified_fields = ["area"]  # the clerk typed it
+    unread.area = LandArea(kanal=2, marla=5)
+    checks, _ = rm.check_khasra_lines([unread, khasra("k1", 2, 5, total=True)])
+    assert [c.status for c in checks if c.name == "khasra_sum"] == ["pass"]
+    assert rm.check_khasra_lines([]) == ([], [])

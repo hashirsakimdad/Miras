@@ -5,10 +5,16 @@ Supported layouts (as published on Kaggle; found anywhere under the given roots)
 * **UNHD** - ``<name>.png`` next to ``<name>.gt.txt``. Names are ``<writer>_<page>_<line>``.
 * **PUCIT-OHUL** - ``train_labels*.xlsx`` / ``test_labels*.xlsx`` (``Num``, ``Caption``, ``Revised``) beside
   ``train_lines/`` / ``test_lines/`` holding ``<Num>.<ext>``.
-* **Urdu OCR data** - ``main.csv`` (``file_name``, ``text``) with images under ``urdu_ocr_data/**``.
+* **NUST-UHWR** - ``train.txt`` / ``val.txt`` / ``test.txt`` (``<image path>\t<text>``, paths relative to the
+  file); its official split is kept.
+* **Form lines** (Kaggle ``80cleanocrlines``) - a CSV with ``Labels`` and ``path`` columns beside ``Images/``.
 * **Manifest** - any ``*.ocr.csv`` with ``image,text`` columns (paths relative to the CSV). Use this for real
-  register cells once clerks have typed them. Optional ``source`` (reported separately, e.g. ``synth_cells``)
-  and ``group`` (rows sharing a group stay in one split, e.g. a register page) columns.
+  register cells once clerks have typed them. Optional ``source`` and ``group`` (rows sharing a group stay in one
+  split, e.g. a register page) columns.
+
+Only real handwriting is trained on: the owner ruled out synthetic data (2026-12-16). "Urdu OCR data" (``main.csv``)
+is computer-rendered font text and manifests whose source names synthetic data (``synth...``) are skipped;
+``find_urdoocr`` is kept only to read that set on purpose.
 
 Splits keep writers apart: a UNHD writer or a PUCIT test line never appears in training, so the
 validation CER measures reading *new* handwriting, not memorised lines.
@@ -141,6 +147,37 @@ def find_urdoocr(root: Path | FileIndex) -> list[Sample]:
     return out
 
 
+def find_nust_uhwr(root: Path | FileIndex) -> list[Sample]:
+    idx, out = _index(root), []
+    for split_file in idx.files(lambda n: n in ("train.txt", "val.txt", "test.txt")):
+        split = split_file.stem
+        for line in split_file.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+            if "\t" not in line:
+                continue
+            rel, raw = line.split("\t", 1)
+            img = split_file.parent / rel.strip()
+            text = normalize_label(raw)
+            if text and img.name in idx.names(img.parent):
+                out.append(Sample(img, text, "nust_uhwr", split))  # the official split, kept as published
+    return out
+
+
+def find_form_lines(root: Path | FileIndex) -> list[Sample]:
+    idx, out = _index(root), []
+    for csv_path in idx.files(lambda n: n.lower().endswith("labels.csv")):
+        folder = csv_path.parent / "Images"
+        if folder not in idx.dirs:
+            continue
+        names = idx.names(folder)
+        with open(csv_path, encoding="utf-8-sig") as fh:
+            for row in csv.DictReader(fh):
+                name, text = str(row.get("path", "")).strip(), normalize_label(row.get("Labels", ""))
+                if name in names and text:
+                    form = "_".join(name.split("_")[:2])  # textbox_<n>: one form, one writer
+                    out.append(Sample(folder / name, text, "form_lines", "forms:" + form))
+    return out
+
+
 def find_manifests(root: Path | FileIndex) -> list[Sample]:
     idx, out = _index(root), []
     for csv_path in idx.files(lambda n: n.endswith(".ocr.csv")):
@@ -148,8 +185,10 @@ def find_manifests(root: Path | FileIndex) -> list[Sample]:
             for row in csv.DictReader(fh):
                 img = (csv_path.parent / row["image"]).resolve()
                 text = normalize_label(row.get("text", ""))
+                source = (row.get("source") or "manifest").strip()
+                if source.lower().startswith("synth"):
+                    continue  # synthetic cells are not trained on
                 if img.exists() and text:
-                    source = (row.get("source") or "manifest").strip()
                     out.append(Sample(img, text, source, f"{source}:" + (row.get("group") or img.stem)))
     return out
 
@@ -165,7 +204,7 @@ def collect_samples(roots: Iterable[Path], cache: Path | None = None) -> list[Sa
         t0 = time.time()
         idx = FileIndex(Path(root))
         print(f"indexed {sum(map(len, idx.dirs.values()))} files under {root} in {time.time() - t0:.0f}s", flush=True)
-        for finder in (find_unhd, find_pucit, find_urdoocr, find_manifests):
+        for finder in (find_unhd, find_pucit, find_nust_uhwr, find_form_lines, find_manifests):
             t0 = time.time()
             found = finder(idx)
             print(f"  {finder.__name__}: {len(found)} lines in {time.time() - t0:.0f}s", flush=True)
@@ -189,8 +228,8 @@ def split_samples(
     """Deterministic split by group (writer/page), so the same split comes out on every machine."""
     train, val, test = [], [], []
     for s in samples:
-        if s.group == "test":
-            test.append(s)
+        if s.group in ("train", "val", "test"):  # a published split, kept as it is
+            {"train": train, "val": val, "test": test}[s.group].append(s)
             continue
         b = _bucket(s.group)
         (test if b < test_fraction else val if b < test_fraction + val_fraction else train).append(s)
@@ -240,6 +279,17 @@ def augment(img: np.ndarray, rng: random.Random) -> np.ndarray:
         cv2.ellipse(
             img, (rng.randrange(w), rng.randrange(h)), (rng.randint(2, 8), rng.randint(2, 6)), 0, 0, 360, 255, -1
         )
+    if rng.random() < 0.4:  # wider or narrower handwriting
+        img = cv2.resize(img, (max(8, int(w * rng.uniform(0.75, 1.25))), h), interpolation=cv2.INTER_AREA)
+        h, w = img.shape
+    if rng.random() < 0.3:  # the line not quite level
+        m = cv2.getRotationMatrix2D((w / 2, h / 2), rng.uniform(-2.0, 2.0), 1.0)
+        img = cv2.warpAffine(img, m, (w, h), borderValue=255)
+    if rng.random() < 0.3:  # a few narrow strips lost (cut-out): the model must read from context too
+        for _ in range(rng.randint(1, 3)):
+            sw = max(2, int(w * rng.uniform(0.02, 0.06)))
+            x = rng.randrange(max(1, w - sw))
+            img[:, x : x + sw] = 255
     if rng.random() < 0.3:
         img = np.clip(
             img.astype(np.int16) + np.random.default_rng(rng.randrange(2**32)).integers(-25, 26, img.shape), 0, 255

@@ -17,10 +17,12 @@ from backend.app.config import Settings, get_settings
 from backend.app.schemas.document import (
     FIELD_KEYS,
     ILLEGIBLE,
+    KHASRA_FIELD_KEYS,
     AuditLogEntry,
     Document,
     JamabandiRecord,
     JamabandiRow,
+    KhasraLine,
     LockedTile,
     RowsUpdate,
     SignOff,
@@ -191,6 +193,35 @@ def _merge_rows(server: list[JamabandiRow], incoming: list[JamabandiRow]) -> tup
     return merged, {"changed": changes, "removed_rows": removed}
 
 
+def _merge_khasra_lines(server: list[KhasraLine], incoming: list[KhasraLine]) -> tuple[list[KhasraLine], dict]:
+    """As ``_merge_rows``: the client owns values and verified_fields, the server its flags and cell boxes."""
+    by_id = {ln.line_id: ln for ln in server}
+    merged: list[KhasraLine] = []
+    changes: dict[str, list[str]] = {}
+    for ln in incoming:
+        old = by_id.get(ln.line_id)
+        new = (old or KhasraLine(line_id=ln.line_id)).model_copy(
+            deep=True,
+            update={
+                "khewat_no": ln.khewat_no,
+                "khasra_no": ln.khasra_no,
+                "area": ln.area,
+                "is_total": ln.is_total,
+                "verified_fields": sorted({f for f in ln.verified_fields if f in KHASRA_FIELD_KEYS}),
+            },
+        )
+        changed = [
+            f
+            for f in ("khewat_no", *KHASRA_FIELD_KEYS, "is_total")
+            if old is None or getattr(old, f) != getattr(new, f)
+        ]
+        if changed:
+            changes[ln.line_id] = changed
+        merged.append(new)
+    removed = sorted(set(by_id) - {ln.line_id for ln in incoming})
+    return merged, {"changed_khasra_lines": changes, "removed_khasra_lines": removed}
+
+
 @router.put("/{doc_id}/rows", response_model=Document)
 async def update_rows(doc_id: str, body: RowsUpdate, storage: StorageDep) -> Document:
     doc = await _load(storage, doc_id)
@@ -201,7 +232,13 @@ async def update_rows(doc_id: str, body: RowsUpdate, storage: StorageDep) -> Doc
     if len({r.row_id for r in body.rows}) != len(body.rows):
         raise HTTPException(status_code=422, detail="Duplicate row_id")
     rows, diff = _merge_rows(doc.record.rows if doc.record else [], body.rows)
-    doc.record = JamabandiRecord(rows=rows, khasra_total=body.khasra_total)
+    lines = doc.record.khasra_lines if doc.record else []
+    if body.khasra_lines is not None:
+        if len({ln.line_id for ln in body.khasra_lines}) != len(body.khasra_lines):
+            raise HTTPException(status_code=422, detail="Duplicate line_id")
+        lines, line_diff = _merge_khasra_lines(lines, body.khasra_lines)
+        diff = {**diff, **line_diff}
+    doc.record = JamabandiRecord(rows=rows, khasra_total=body.khasra_total, khasra_lines=lines)
     doc.status, doc.audit = "restored", None
     await _save(storage, doc)
     await asyncio.to_thread(
@@ -212,6 +249,7 @@ async def update_rows(doc_id: str, body: RowsUpdate, storage: StorageDep) -> Doc
         {
             **diff,
             "verified": {r.row_id: r.verified_fields for r in rows},
+            "verified_khasra_lines": {ln.line_id: ln.verified_fields for ln in lines},
             "khasra_total": body.khasra_total.model_dump() if body.khasra_total else None,
         },
     )
@@ -256,6 +294,12 @@ def signoff_blockers(doc: Document) -> list[str]:
         )
         if unverified:
             problems.append(f"Row {row.row_id}: verify {', '.join(unverified)}.")
+    for ln in doc.record.khasra_lines if doc.record else []:
+        unverified = sorted(
+            set(ln.reconstructed_flags + ln.illegible_fields + ln.low_confidence_fields) - set(ln.verified_fields)
+        )
+        if unverified:
+            problems.append(f"Khasra line {ln.line_id}: verify {', '.join(unverified)}.")
     return problems
 
 

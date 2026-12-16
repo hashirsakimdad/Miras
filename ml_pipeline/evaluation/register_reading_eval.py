@@ -5,7 +5,8 @@ was written. The reader's cell boxes are matched against them by position, so th
 every owner become exactly one row, did its share and carried numbers come from the right place), whatever the OCR
 engine reads:
 
-* ``owner``: the truth owner is covered by exactly one row's owner cell, and that cell covers no other owner;
+* ``owner``: the truth owner is covered (``OWNER_COVER`` of its height) by exactly one row's owner cell, and that
+  cell covers no other owner;
 * ``share``: that row's share cell overlaps where the owner's share was written;
 * ``khewat`` / ``khatooni``: the carried number's cell is the one written for this owner's holding.
 
@@ -23,6 +24,8 @@ import numpy as np
 
 from ml_pipeline.dataset_gen.synthesize_register import Box, RegisterPage, make_register_page
 
+OWNER_COVER = 0.75  # an owner's cell must hold most of the writing: half a two-line name is not the owner
+
 
 def _v_overlap(a: tuple[int, int], b: tuple[int, int]) -> int:
     return max(0, min(a[1], b[1]) - max(a[0], b[0]))
@@ -36,13 +39,14 @@ def _covers(cell: Box, written: Box, min_frac: float = 0.5) -> bool:
     return side and _v_overlap((cy, cy + ch), (wy, wy + wh)) >= min_frac * max(1, wh)
 
 
-def score_page(page: RegisterPage) -> dict:
+def score_page(page: RegisterPage, engine=None) -> dict:  # noqa: ANN001
+    """``engine``: OCR engine (default none). Without words, lines of a name written on two lines stay apart."""
     from backend.app.services.ocr_service import NullOCREngine, TableExtractor
     from ml_pipeline.vision_cleanup.preprocess import preprocess_page
 
     binary = preprocess_page(page.image, apply_dewarp=False).binary
     zero = np.zeros_like(binary)
-    rows = TableExtractor(NullOCREngine()).extract(binary, zero, zero).rows
+    rows = TableExtractor(engine or NullOCREngine()).extract(binary, zero, zero).rows
 
     def box(row, field: str) -> Box | None:  # noqa: ANN001
         c = row.cells.get(field)
@@ -51,7 +55,7 @@ def score_page(page: RegisterPage) -> dict:
     owner_cells = [box(r, "owner_details") for r in rows]
     ok = {"owner": 0, "share": 0, "khewat": 0, "khatooni": 0}
     for t in page.truth:
-        hits = [i for i, c in enumerate(owner_cells) if c is not None and _covers(c, t.owner_box)]
+        hits = [i for i, c in enumerate(owner_cells) if c is not None and _covers(c, t.owner_box, OWNER_COVER)]
         if len(hits) != 1:
             continue
         row = rows[hits[0]]
@@ -96,13 +100,23 @@ def main() -> None:
     parser.add_argument("--num-pages", type=int, default=30)
     parser.add_argument("--seed", type=int, default=1000)
     parser.add_argument("--out", type=Path, default=Path("data/validation/register_eval"))
+    parser.add_argument("--weights", type=Path, default=None, help="read with this CRNN (joins two-line names)")
+    parser.add_argument("--two-line-rate", type=float, default=0.25)
+    parser.add_argument("--scale", type=float, default=None, help="page size factor; 5 is a phone photo")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    engine = None
+    if args.weights is not None:
+        from backend.app.services.ocr_service import CRNNEngine
+
+        engine = CRNNEngine(args.weights)
     results = []
     for i in range(args.num_pages):
         seed = args.seed + i
-        page = make_register_page(np.random.default_rng(seed), seed=seed)
-        res = {"seed": seed, **score_page(page)}
+        page = make_register_page(
+            np.random.default_rng(seed), seed=seed, scale=args.scale, two_line_rate=args.two_line_rate
+        )
+        res = {"seed": seed, **score_page(page, engine)}
         results.append(res)
         print(json.dumps(res))
         if not res["page_ok"]:

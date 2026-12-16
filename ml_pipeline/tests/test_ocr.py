@@ -52,6 +52,27 @@ def _fake_corpus(root: Path) -> None:
     cells.mkdir()
     _line_image(cells / "c1.png", 7)
     (cells / "register.ocr.csv").write_text("image,text\nc1.png,۱۲/۳\n", encoding="utf-8")
+    nust = root / "nust" / "UHWR"
+    (nust / "Dataset" / "images").mkdir(parents=True)
+    for split, nums in (("train", range(0, 6)), ("val", range(6, 8)), ("test", range(8, 10))):
+        lines = []
+        for i in nums:
+            _line_image(nust / "Dataset" / "images" / f"{i:05d}.jpg", 300 + i)
+            lines.append(f"Dataset/images/{i:05d}.jpg\t{TEXTS[i % 4]}")
+        (nust / f"{split}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    forms = root / "forms" / "Line_data_newforms"
+    (forms / "Images").mkdir(parents=True)
+    with open(forms / "New_data_labels.csv", "w", newline="", encoding="utf-8") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["", "Labels", "path"])
+        for i, (box, line) in enumerate(((1, 1), (1, 2), (2, 1), (3, 1))):
+            name = f"textbox_{box}_line_{line}_.png"
+            _line_image(forms / "Images" / name, 400 + i)
+            wr.writerow([i, TEXTS[i], name])
+    synth = root / "synth"
+    synth.mkdir()
+    _line_image(synth / "s1.png", 9)
+    (synth / "cells.ocr.csv").write_text("image,text,source\ns1.png,۴۵,synth_cells\n", encoding="utf-8")
 
 
 def test_normalize_and_charset_roundtrip():
@@ -69,12 +90,16 @@ def test_collect_and_split_keep_writers_apart(tmp_path):
     _fake_corpus(tmp_path)
     samples = collect_samples([tmp_path])
     sources = {s.source for s in samples}
-    assert sources == {"unhd", "urdoocr", "manifest"}
-    # Only the clean urdoocr folder is used; the degraded copies would duplicate every label.
-    assert all("line_degraded" not in str(s.path) for s in samples)
-    assert len([s for s in samples if s.source == "urdoocr"]) == 4
+    # Real handwriting only: the computer-rendered urdoocr lines and synthetic cells are not collected.
+    assert sources == {"unhd", "manifest", "nust_uhwr", "form_lines"}
     assert next(s.text for s in samples if s.source == "manifest") == "12/3"
+    assert len([s for s in samples if s.source == "nust_uhwr"]) == 10
     train, val, test = split_samples(samples, val_fraction=0.3, test_fraction=0.3)
+    # NUST-UHWR keeps its published split.
+    assert [len([s for s in part if s.source == "nust_uhwr"]) for part in (train, val, test)] == [6, 2, 2]
+    # Lines of one form (one writer) stay in one split.
+    forms = [{s.group for s in part if s.source == "form_lines"} for part in (train, val, test)]
+    assert not (forms[0] & forms[1]) and not (forms[0] & forms[2]) and not (forms[1] & forms[2])
     groups = [{s.group for s in part} for part in (train, val, test)]
     assert not (groups[0] & groups[1]) and not (groups[0] & groups[2]) and not (groups[1] & groups[2])
     assert sorted(map(str, (s.path for s in train + val + test))) == sorted(str(s.path) for s in samples)
@@ -223,7 +248,7 @@ def test_number_runs_are_targeted_in_reading_order_and_decoded_back():
     assert [old.chars[i] for i in old.encode("حصہ 3/8")][-3:] == ["3", "/", "8"]
 
 
-def test_synthetic_cells_make_a_manifest_with_their_own_source(tmp_path):
+def test_synthetic_cells_are_never_collected_for_training(tmp_path):
     from ml_pipeline.ocr.synth_cells import REPO_FONT, SOURCE, generate
 
     if not REPO_FONT.exists():
@@ -231,11 +256,8 @@ def test_synthetic_cells_make_a_manifest_with_their_own_source(tmp_path):
     manifest = generate(6, tmp_path / "cells", [str(REPO_FONT)], seed=3)
     rows = list(csv.DictReader(open(manifest, encoding="utf-8")))
     assert len(rows) == 6 and all(r["text"] == normalize_label(r["text"]) for r in rows)
-    samples = collect_samples([tmp_path / "cells"])
-    assert len(samples) == 6 and {s.source for s in samples} == {SOURCE}
-    assert {s.group for s in samples} == {f"{SOURCE}:page_00000"}  # one synthetic page stays in one split
-    img = cv2.imread(str(samples[0].path), cv2.IMREAD_GRAYSCALE)
-    assert img is not None and img.ndim == 2 and img.shape[0] >= 30
+    assert {r.get("source") for r in rows} == {SOURCE}
+    assert collect_samples([tmp_path / "cells"]) == []  # the owner ruled out synthetic training data
 
 
 def test_init_weights_copies_rows_by_character():

@@ -1,4 +1,4 @@
-import type { Field } from "@/lib/schemas";
+import { FIELD_LABELS, type Field } from "@/lib/schemas";
 import type { FieldDecision } from "@/lib/store";
 
 type Row = {
@@ -27,7 +27,7 @@ export default function ChangeTable({ rows }: Props) {
         <tbody>
           {rows.map(({ field, finalValue, decision }) => (
             <tr key={field.id} className="border-b border-line last:border-0">
-              <td className="px-3 py-2.5 capitalize">{field.column}</td>
+              <td className="px-3 py-2.5">{FIELD_LABELS[field.column]}</td>
               <td className="px-3 py-2.5 font-urdu" dir="rtl">
                 {field.ocrValue}
               </td>

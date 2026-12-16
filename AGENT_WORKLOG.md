@@ -6,6 +6,27 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 ## Entry Template
 
 ```markdown
+### 2026-12-16 — ML / OCR (Claude Code) — Retrain the OCR on real handwriting only
+- **Status:** Code done; Kaggle run `hashirsakimdad/miras-real-ocr` started (results pending).
+- **Summary:** The owner ruled out synthetic training data (the old CRNN was fine-tuned on 30,000 synthetic
+  register cells and looked good on synthetic pages, not on real ones). Training now reads only real labelled
+  handwriting: UNHD, PUCIT-OHUL, **NUST-UHWR** (Kaggle `ameerhamzaqamar28/nust-uhwr-dataset`, ~10,600 lines,
+  official train/val/test split kept) and 78 form lines (`i191796majid/80cleanocrlines`). Left out: synthetic cells
+  (any manifest whose source starts with `synth`), the computer-rendered `urdoocr` lines, and
+  `radiclesinfo/english-urdu-multilingual-handwritten-ocr-dataset`, whose 2,997 Urdu lines are byte-identical copies
+  of NUST-UHWR (would leak test lines into training). Real single-digit sets (UHaT, PMU-UD) exist, but the owner
+  said not to compose numbers from them: whole real lines only.
+- **Against overfitting:** training from scratch, wider augmentation (width stretch, small rotation, cut-out
+  strips added to slant/pen/fading/stains/holes/noise), dropout 0.2 → 0.3, AdamW weight decay 1e-4 → 0.01, early
+  stopping (`--patience 8`), and every epoch logs `train_cer` on 1,000 un-augmented training lines next to
+  `val_cer`, so the overfit gap is visible. The Kaggle script also reads the old and new model on the same real
+  held-out writers (`compare.json`).
+- **Files:** `ml_pipeline/ocr/{dataset.py,train.py,kaggle_real_ocr.py,kaggle_ocr.ipynb}`,
+  `ml_pipeline/tests/test_ocr.py`. Branch `ml/real-data-ocr` (stacked on `feat/khasra-area`).
+- **Follow-ups:** download the new `ocr_crnn_best.pth` when the run ends and compare per dataset; the inpainting
+  model and the row-parser LLM stay paused until real data exists for them. NUST-UHWR's Kaggle copy has no stated
+  license: check before any commercial use.
+
 ### YYYY-MM-DD — <Agent Name> — <Short task title>
 - **Status:** Done | Partial | Blocked
 - **Summary:** What was done and why.
@@ -31,6 +52,84 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 ---
 
 ## Log
+
+### 2026-12-16 — Backend, OCR & Frontend (Claude Code) — Khasra numbers and areas read; khasra sums audited
+- **Status:** Done. Branch `feat/khasra-area` (on top of `feat/two-line-entries`).
+- **Summary:** The khasra and area columns were found but not read. Now each written line becomes a `KhasraLine`
+  (khewat it is written in, khasra number, area, whether it is the holding's written total).
+  - Reader (`_read_khasra_lines`): lines are found in the area column; underlines are taken out first, then thin
+    pieces of column rules (`_without_rule_pieces`; they had become lines read as 1 or 0); each cell is cut tight
+    to its digits (a rule piece at a cell's edge was read as one more 1). Two area parts: right = kanal, left =
+    marla (`_area_from_parts`). A line under a short rule in the area column is a total, unless its khasra cell
+    reads as a khasra number (245, 245/1) or most lines have a rule above them (registers that rule under every
+    entry: the 2011 page). The holding is the khewat number carried down, as for owners.
+  - Audit (`revenue_math.check_khasra_lines`): `khasra_bounds` (marla < 20, sarsahi < 9) and `khasra_sum` per
+    holding (lines since the previous total must add up to the total; 20 Marla = 1 Kanal). A holding with no
+    written total gets a note (may continue on the next page), not a failed check. Illegible areas: incomplete.
+  - API: `JamabandiRecord.khasra_lines`; `PUT /rows` takes optional `khasra_lines` (left out = kept). Server keeps
+    its flags; sign-off needs flagged khasra cells verified. PDF export has a khasra page. AGENTS.md updated.
+  - Frontend: khasra cells are fields (`khasra`, `khasra_area`) in the same review flow; `KhasraTable` under the
+    owner table, grouped by holding, totals ruled; checks list shows khasra sums. The total marker is the khasra
+    cell: empty or میزان = total. A failed sum flags both cells of its lines so a wrong total can be fixed.
+  - Page maker: kanal now in the right area part (was left), most holdings get a ruled total, answer key
+    `RegisterPage.khasra`; holdings are as tall as their khasra lines (they ran into the next holding).
+    Scorer `ml_pipeline/evaluation/khasra_reading_eval.py`.
+- **Tests / Verification:** 9 new tests; full suite passes; ruff, eslint, tsc clean. Normal-size pages (15): every
+  written line found (217 read for 215), holding 97.7 %, totals 98.1 %, khasra number 78.6 %, area 58.6 %. Phone
+  size (8): found and holding 100 %, totals 98 %, khasra 94.4 %, area 70.1 %. 87 % of misread numbers are flagged
+  for the clerk, and a wrong area fails the khasra sum. Real 2011 page: 8 lines, no false totals, all flagged
+  (the photo is too small to read).
+- **Known limits / follow-up:** the OCR reads 1-2 digit numbers poorly (padding or enlarging the crop does not
+  help: 53 %), so the next OCR training should add short number cells. Owner rows' `land_area` is still not
+  filled (area is per khasra, not per owner); `khasra_total` stays the clerk's entry.
+
+### 2026-12-16 — Backend & OCR (Claude Code) — Owner names written on two lines
+- **Status:** Done. Branch `feat/two-line-entries` (on top of `ml/register-ocr-chain`).
+- **Summary:** A long owner entry (name, parentage, qaum, sakin) is often written on two lines. The reader made
+  two rows of it, and when the lines touched it gave the OCR both lines as one image (read as a jumble).
+  - `owner_lines()` returns the owner column's lines and how neighbours are linked: `same` (cut out of one run of
+    touching ink, at the thinnest row: always one entry), `maybe` (no underline, small gap), or separate. A long
+    stroke near a cut, slanted or touching the letters, is an underline: separate owners.
+  - `maybe` lines are joined only when the words say so (`continues_entry`): the lower line starts with ولد, بنت,
+    زوجہ, بیوہ, قوم, سکنہ, دختران ... or the upper one ends on a relation word. The layout alone could not decide: on
+    the 2011 register an owner without an underline sits 2 px above the next owner, and underlines there are not
+    on every owner (they also mark changes). Without OCR text nothing is joined.
+  - Each line is read on its own and the text joined (`_join_lines`: weakest line's confidence, any damage).
+  - Page maker: `two_line_rate` (default 0.25); only names too long for one line in normal writing are wrapped,
+    broken before ولد/قوم/سکنہ like a patwari would; answer key has `owner_lines`. Scorer: `--weights` (read with
+    the CRNN, so words can join lines), owner cell must cover 75 % of the writing.
+- **Tests / Verification:** 5 new tests; full suite 169 passed; ruff clean. Two-line pages with OCR: normal size
+  (15) 215 rows for 209 owners, owners 99 % (without words: 225 rows, 94 %); phone size (10) 143 for 142, owner,
+  share, khewat, khatooni placement 100 %. One-line pages unchanged (99.6 %). Owner text through the app at phone
+  size: CER 10 % (two-line names included). Real pages: unchanged (2011 register 8 rows, with or without OCR).
+- **Known limits:** at normal size the OCR misreads some joining words, leaving a few names split (6 extra rows in
+  15 pages) and a few carried numbers misplaced. One synthetic page lost the owner/khatooni rule (only 26 % of it
+  drawn; the column finder needs 30 %), shifting its khewat/khatooni columns. The joining words are a list; a
+  patwari's own abbreviations would need adding from real pages.
+
+### 2026-12-16 — Backend & OCR (Claude Code) — Register cells read end to end; phone-sized pages
+- **Status:** Done. Branch `ml/register-ocr-chain` (on top of `fix/real-register-columns`, PR #7).
+- **Summary:** New `ml_pipeline/evaluation/register_ocr_eval.py` scores the CRNN on synthetic register pages two
+  ways: reading the box where the text was written (OCR alone) and reading what the app put in each row (cells +
+  OCR). It showed the OCR itself is not the weak part for clear writing (clean names at ≥ 18 px font: 85-97 %
+  exact, < 1 % CER), and found faults in how cells were cut and how big pages were laid out:
+  - cells were cut tight to the ink: `CRNNEngine` now adds an 8 px white margin (khewat read "356" as "85");
+  - the share cell spanned all share columns and read the rules between them: now the one column with ink;
+  - column-rule pieces are erased from a copy before cutting cells (`_erase_column_rules`; the page is unchanged);
+  - short-entry filter 0.35 → 0.25 of an owner line (a 14 px khewat number was dropped);
+  - phone-sized pages (~4,000 px): the reader's pixel limits were tuned at ~1,900 px, so underlines, rule drift and
+    gaps were taken for writing. The page layout is now found on a copy shrunk so the owner column is ~240 px, and
+    cells are cut from the full page, so the OCR keeps every pixel.
+  `synthesize_register.py` got `scale` (5 ≈ phone photo), cached fonts and one-step fitting (101 s → 11 s a page),
+  float32 per-channel aging (942 → 361 MB), and redraws names too long for their column (they spilled over the rule).
+- **Tests / Verification:** 5 new tests; full suite 165 passed; ruff clean. Phone size (scale 5), 15 pages: 244 rows
+  for 241 owners, owner/share/khewat/khatooni placement 100 %. OCR through the app, 10 phone-size pages: share
+  96 % exact (CER 0.9 %), khewat 91 % (3 %), khatooni 85 % (5 %), owner names 51 % exact (CER 5.4 %; OCR alone
+  3.5 %). Small pages (30): placement 100/100/99.6/99.8 %. Real pages unchanged (only the 2011 register, 8 rows).
+- **Known limits:** synthetic pages are printed Nastaʿlīq, not patwari handwriting, so these numbers are an upper
+  bound for real registers; long entries written on two lines are not modelled. Drive C: was full (176 MB free),
+  which made model-saving tests fail at random; cleared the pytest temp folder (486 MB).
+- **Next:** real phone photos of register pages; two-line entries; reading khasra and area.
 
 ### 2026-12-16 — Backend & OCR (Claude Code) — Real-register table reading, step 4: synthetic register pages
 - **Status:** Step 4 of 4 done. Branch `fix/real-register-columns`.
@@ -67,7 +166,8 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   carried khewat 3,3,3,5,5; blot on one owner → that owner ILLEGIBLE + amber, neighbours untouched; real page 8
   rows). Full suite 157 passed; ruff clean. 45 real pages: only the 2011 register takes this path (8 rows, one per
   underlined name, every field low-confidence); Shajra and all 41 Wikimedia pages: none.
-- **Known limits:** the CRNN OCR reads real handwriting as junk (trained on printed synthetic text), so every cell
+- **Known limits:** the CRNN OCR reads the 2011 crop as junk (corrected 2026-12-16: the CRNN *was* trained on handwriting,
+  UNHD + PUCIT + synthetic cells; the crop is a thumbnail with ~11 px writing, too small to read), so every cell
   goes to the clerk; khasra and area are located but not read; layout learned from one low-res image. The machine
   had ~1.4 GB free memory (Chrome), which killed full-pipeline runs on large photos and made model tests flaky once.
 

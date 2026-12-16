@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -21,7 +22,7 @@ import cv2
 import numpy as np
 
 from backend.app.agents.revenue_math import normalize_digits, parse_share
-from backend.app.schemas.document import ILLEGIBLE, CellBox, JamabandiRecord, JamabandiRow, LandArea
+from backend.app.schemas.document import ILLEGIBLE, CellBox, JamabandiRecord, JamabandiRow, KhasraLine, LandArea
 
 log = logging.getLogger(__name__)
 
@@ -35,8 +36,13 @@ STRAIGHTEN_MIN_SLANT = 0.003  # tilt (about 0.2 degrees) above which a register 
 CELL_INSET_PX = 3
 MIN_INK_RATIO = 0.004  # below this a cell is treated as blank
 MIN_DAMAGE_PX = 12  # ignore single-pixel slivers from the mask margin
+CRNN_MARGIN_PX = 8  # white paper put around a cell before the CRNN reads it
+REGISTER_OWNER_PX = 240  # owner column width on the pages the register limits were tuned on
+REGISTER_SHRINK_ABOVE = 1.4  # pages this much larger are laid out shrunk to that size
 EDGE_RULE_PX = 8  # a drifting column rule reaches this far into a column band
 MIN_GAP_PX = 3  # blank rows that set entries apart (fewer is a letter cut off its own line)
+TWO_LINE_GAP = 0.6  # lines of one entry sit closer than this many line heights
+TALL_LINE = 1.7  # a run this many single lines tall holds touching lines
 MAX_UNDERLINE_PX = 5  # thicker horizontal ink is a blot, not the line a patwari draws under a name
 
 
@@ -90,7 +96,10 @@ class CRNNEngine:
         self._rec = CRNNRecognizer(weights, device=device)
 
     def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
-        return self._rec.read(cell_gray)
+        # Cells are cut tight to the ink; the recogniser was trained on lines with paper around the writing, and on
+        # synthetic register pages a clean "356" cut tight read as "85". A white margin fixes that.
+        pad = CRNN_MARGIN_PX
+        return self._rec.read(cv2.copyMakeBorder(cell_gray, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255))
 
 
 def make_ocr_engine(kind: str = "auto", crnn_weights: Path | None = None, device: str = "cpu") -> OCREngine:
@@ -230,6 +239,20 @@ def detect_columns_and_skew(
     return [x for x, _ in out], best_t
 
 
+def _join_lines(cells: list[CellReading]) -> CellReading:
+    """One cell read as several lines: text joined in reading order, the weakest line's confidence, any damage."""
+    if len(cells) == 1:
+        return cells[0]
+    written = [c for c in cells if not c.blank]
+    return CellReading(
+        text=" ".join(c.text for c in written if c.text),
+        confidence=min((c.confidence for c in written), default=1.0),
+        blank=not written,
+        touches_damage=any(c.touches_damage for c in cells),
+        unrestored=any(c.unrestored for c in cells),
+    )
+
+
 def _move_box(box: CellBox, m: np.ndarray, shape: tuple[int, ...]) -> CellBox:
     """The axis-aligned box around ``box`` after the affine map ``m`` (2x3), kept on the page."""
     x0, y0, x1, y1 = box.x, box.y, box.x + box.w, box.y + box.h
@@ -266,6 +289,26 @@ def find_header_bottom(binary: np.ndarray, xs: list[int], max_fraction: float = 
     return int(groups[-1].max())
 
 
+def _erase_column_rules(binary: np.ndarray, xs: list[int], reach: int = EDGE_RULE_PX) -> np.ndarray:
+    """A copy of the page with the column rules' strokes removed, for cutting and reading cells.
+
+    Cells are cut a few pixels inside the rules, but a hand-ruled line drifts, and its pieces inside a cell were
+    read as letters (a share cell read as "| | 3/4"). Only strokes near a rule and taller than a letter go (the same
+    piece height as column detection: ``max(12, page height // 30)``). The page itself is not changed.
+    """
+    h, w = binary.shape
+    ink = (binary == 0).astype(np.uint8)
+    # odd height: OpenCV's opening with an even kernel leaves one row of the piece behind
+    tall = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(12, h // 30) | 1)))
+    near = np.zeros(w, bool)
+    for x in xs:
+        near[max(0, x - reach) : min(w, x + reach + 1)] = True
+    tall[:, ~near] = 0
+    out = binary.copy()
+    out[tall > 0] = 255
+    return out
+
+
 def _without_edge_rules(band: np.ndarray, edge: int = EDGE_RULE_PX) -> np.ndarray:
     """The band with tall vertical strokes in its outer ``edge`` px removed.
 
@@ -285,20 +328,24 @@ def _without_edge_rules(band: np.ndarray, edge: int = EDGE_RULE_PX) -> np.ndarra
     return out
 
 
-def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> list[tuple[int, int]]:
-    """(top, bottom) of each entry written in one column band of a register body, top to bottom.
+def _without_rule_pieces(ink: np.ndarray, rules: list[int], reach: int = 4, thin: int = 4) -> np.ndarray:
+    """``ink`` (1 = ink) without thin vertical pieces on a column rule (x positions ``rules``, band coordinates).
 
-    Real entries are not separated by ruled lines. Two things separate them: a blank gap, or the short underline a
-    patwari draws under each owner's name (the lines of Nastaʿlīq handwriting themselves often touch, so on the 2011
-    register the owner column had almost no blank rows). Underlines are found as horizontal runs over 40 % of the
-    band's width, used as separators and left out of the entries. Pieces much shorter than a written line (a row of
-    nuqtas, a loose stroke) are joined to the nearer neighbour instead of becoming entries of their own, and anything
-    under ``min_height`` px left after that is dropped. Positions are relative to the band.
+    Pieces of a broken rule too short to be erased as a rule are left inside narrow number columns, where each one
+    became a "line" of its own (read as 1 or 0). Writing stands off the rule; a piece is thin and on it.
     """
-    ink = (band == 0).astype(np.uint8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    out = ink.copy()
+    for i in range(1, n):
+        x, y, w, h = stats[i, :4]
+        if w <= thin and h > w and any(abs(x + w / 2 - r) <= reach for r in rules):
+            out[y : y + h, x : x + w][ink[y : y + h, x : x + w] > 0] = 0
+    return out
+
+
+def _find_underlines(ink: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The underline strokes in a column band (``ink``: 1 = ink) and the rows they are on (see ``split_text_lines``)."""
     h, w = ink.shape
-    if h == 0 or w == 0:
-        return []
     under = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(8, int(w * 0.4)), 1)))
     underline_rows = under.any(axis=1)
     # An underline is a thin stroke. A solid blot or stain can be just as wide: it is ink to keep inside an entry
@@ -314,6 +361,33 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
             if group.size > MAX_UNDERLINE_PX or solid:
                 underline_rows[group] = False
                 under[group] = 0
+    return under, underline_rows
+
+
+def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> list[tuple[int, int]]:
+    """(top, bottom) of each entry written in one column band of a register body, top to bottom.
+
+    Real entries are not separated by ruled lines. Two things separate them: a blank gap, or the short underline a
+    patwari draws under each owner's name (the lines of Nastaʿlīq handwriting themselves often touch, so on the 2011
+    register the owner column had almost no blank rows). Underlines are found as horizontal runs over 40 % of the
+    band's width, used as separators and left out of the entries. Pieces much shorter than a written line (a row of
+    nuqtas, a loose stroke) are joined to the nearer neighbour instead of becoming entries of their own, and anything
+    under ``min_height`` px left after that is dropped. Positions are relative to the band. For the owner column,
+    ``owner_lines`` also says which neighbouring lines may be one entry written on two lines.
+    """
+    ink = (band == 0).astype(np.uint8)
+    h, w = ink.shape
+    if h == 0 or w == 0:
+        return []
+    under, underline_rows = _find_underlines(ink)
+    return _split_runs(ink, under, underline_rows, min_ink_px, min_height)[0]
+
+
+def _split_runs(
+    ink: np.ndarray, under: np.ndarray, underline_rows: np.ndarray, min_ink_px: int, min_height: int
+) -> tuple[list[tuple[int, int]], np.ndarray]:
+    """``split_text_lines`` after the underlines are found: the runs, and the rows that are underlines."""
+    h, w = ink.shape
     profile = (ink & (1 - under)).sum(axis=1)
     sep = underline_rows | (profile < min_ink_px)
 
@@ -329,7 +403,7 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
         if profile[start:y].sum() >= max(min_ink_px * 3, 0.002 * w * (y - start)):
             runs.append([start, y])
     if not runs:
-        return []
+        return [], underline_rows
 
     while len(runs) > 1:
         heights = [b - a for a, b in runs]
@@ -370,7 +444,106 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
                 continue
             k += 1
     # A leftover sliver (the end of a rule, a speck of dirt) is not an entry, wherever it sits.
-    return [(a, b) for a, b in runs if b - a >= min_height]
+    return [(a, b) for a, b in runs if b - a >= min_height], underline_rows
+
+
+def _cut_touching_lines(run: tuple[int, int], profile: np.ndarray, single: float) -> list[tuple[int, int]]:
+    """``run`` cut into lines of about ``single`` height, each cut at the thinnest ink row near where the line
+    should end, top to bottom. A run shorter than ``TALL_LINE`` single lines is one line."""
+    top, bottom = run
+    if bottom - top < TALL_LINE * single:
+        return [run]
+    n = max(2, round((bottom - top) / single))
+    step = (bottom - top) / n
+    lo, hi = top + int(0.6 * step), top + int(1.4 * step)
+    cut = lo + int(np.argmin(profile[lo:hi])) if hi > lo else top + int(step)
+    return [(top, cut), *_cut_touching_lines((cut, bottom), profile, single)]
+
+
+def owner_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> tuple[list[tuple[int, int]], list[str]]:
+    """The lines in an owner column band, top to bottom, and how each pair of neighbours is linked:
+
+    * ``"same"``: cut out of one run of touching ink, so one entry (read a line at a time, as the OCR reads lines);
+    * ``"maybe"``: no underline between them and a gap under ``TWO_LINE_GAP`` line heights; the words decide
+      (``continues_entry``): on the 2011 register an owner without an underline sat 2 px above the next owner;
+    * ``""``: separate entries.
+
+    A long entry (name, parentage, qaum, sakin) is often written on two lines.
+    """
+    ink = (band == 0).astype(np.uint8)
+    if ink.size == 0:
+        return [], []
+    under, underline_rows = _find_underlines(ink)
+    runs, underline_rows = _split_runs(ink, under, underline_rows, min_ink_px, min_height)
+    if not runs:
+        return [], []
+    # The lines of a long entry often touch (a descender meets the line below), and one run then holds two lines,
+    # which the OCR reads as a jumble of both. A run much taller than a single line is cut where its ink is thinnest
+    # near the middle.
+    single = float(np.median([b - a for a, b in runs]))
+    profile = (ink & (1 - under)).sum(axis=1)
+    lines: list[tuple[int, int]] = []
+    touching: set[int] = set()  # k: lines k and k + 1 were cut out of one run
+    for run in runs:
+        pieces = _cut_touching_lines(run, profile, single)
+        touching.update(range(len(lines), len(lines) + len(pieces) - 1))
+        lines += pieces
+    # A long horizontal stroke at a cut is an underline that was taken for writing where it touches the letters
+    # (too thick there to pass as an underline, or slanted): the lines on either side are different owners.
+    h, w = ink.shape
+    # The ink is thickened by 2 rows up and down first: a hand-drawn underline slants, and no single row holds it.
+    tall_ink = cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
+    wide = cv2.morphologyEx(
+        tall_ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(8, int(w * 0.4)), 1))
+    )
+    for k in list(touching):
+        cut, reach = lines[k][1], max(3, int(0.3 * single))  # it can sit on the tall letters of the line below
+        if wide[max(0, cut - reach) : min(h, cut + reach + 1)].any():
+            touching.discard(k)
+            underline_rows[cut] = True
+    links = [
+        "same"
+        if k in touching
+        else "maybe"
+        if not underline_rows[a[1] : b[0]].any() and b[0] - a[1] <= TWO_LINE_GAP * single
+        else ""
+        for k, (a, b) in enumerate(zip(lines[:-1], lines[1:], strict=True))
+    ]
+    return lines, links
+
+
+# Words that carry an owner's description on from one line to the next: a new owner's entry starts with a name,
+# never with these, and an entry does not end on a relation word.
+CONTINUATION_WORDS = frozenset(
+    {
+        "ولد",
+        "بنت",
+        "زوجہ",
+        "بیوہ",
+        "پسر",
+        "دختر",
+        "پسران",
+        "دختران",
+        "قوم",
+        "سکنہ",
+        "ساکن",
+        "موضع",
+        "دیہہ",
+        "ذات",
+        "ہذا",
+    }
+)
+RELATION_WORDS = frozenset(
+    {"ولد", "بنت", "زوجہ", "بیوہ", "پسر", "دختر", "پسران", "دختران", "قوم", "سکنہ", "ساکن", "موضع"}
+)
+
+
+def continues_entry(upper: str, lower: str) -> bool:
+    """Whether the ``lower`` line carries on the owner entry of the ``upper`` one, judged by its words."""
+    up, low = upper.split(), lower.split()
+    if not up or not low:
+        return False
+    return low[0] in CONTINUATION_WORDS or up[-1] in RELATION_WORDS
 
 
 def _drop_close(positions: list[int], min_gap: int = MIN_CELL_PX) -> list[int]:
@@ -396,6 +569,26 @@ def parse_land_area(text: str) -> LandArea | None:
 
 
 Band = tuple[int, int]
+_KHASRA_NO_RE = re.compile(r"\d+(\s*/\s*\d+)*")  # 245, 245/1, 245/1/2
+
+
+def _area_from_parts(texts: list[str]) -> LandArea | None:
+    """Area from its sub-columns, right to left: ``["4", "12"]`` -> 4 kanal 12 marla (a third part is sarsahi).
+
+    One part holds the whole area (``"4-12"``). A blank part reads as 0; a part that is not one number fails.
+    """
+    if len(texts) == 1:
+        return parse_land_area(texts[0])
+    values: list[float] = []
+    for text in texts:
+        nums = _AREA_NUM_RE.findall(normalize_digits(text))
+        if len(nums) > 1:
+            return None
+        values.append(float(nums[0]) if nums else 0.0)
+    values += [0.0] * (3 - len(values))
+    if not values[0].is_integer() or not values[1].is_integer():
+        return None
+    return LandArea(kanal=int(values[0]), marla=int(values[1]), sarsahi=values[2])
 
 
 @dataclass(frozen=True)
@@ -408,6 +601,7 @@ class RegisterColumns:
     khatooni: Band | None = None
     khewat: Band | None = None
     area: Band | None = None
+    area_parts: tuple[Band, ...] = ()  # the area column's narrow parts, right to left (kanal, then marla)
 
 
 def match_register_columns(xs: list[int]) -> RegisterColumns | None:
@@ -463,6 +657,7 @@ def match_register_columns(xs: list[int]) -> RegisterColumns | None:
         khewat=right[1] if len(right) >= 2 else None,
         khasra=khasra,
         area=area,
+        area_parts=tuple(parts),
     )
 
 
@@ -613,10 +808,40 @@ class TableExtractor:
         layout = match_register_columns(xs)
         if layout is None:
             return None
-        top = find_header_bottom(restored, xs)
+        # The page's layout (header, entries, underlines) is found at the size the limits here were tuned at: a
+        # register photographed whole by a phone is about twice that, and its underlines, rule drift and gaps were
+        # taken for writing. The owner column's width is the ruler. Cells are still cut from the full page, so the
+        # OCR reads every pixel the photo has.
+        f = (layout.owner[1] - layout.owner[0]) / REGISTER_OWNER_PX
+        if f > REGISTER_SHRINK_ABOVE:
+            size = (max(1, round(restored.shape[1] / f)), max(1, round(restored.shape[0] / f)))
+            work = np.where(cv2.resize(restored, size, interpolation=cv2.INTER_AREA) < 200, 0, 255).astype(np.uint8)
+            work_xs = detect_columns(work)
+            work_layout = match_register_columns(work_xs)
+            if work_layout is None:  # the layout did not survive shrinking: read at full size
+                f, work, work_xs, work_layout = 1.0, restored, xs, layout
+        else:
+            f, work, work_xs, work_layout = 1.0, restored, xs, layout
+        top = find_header_bottom(work, work_xs)
         if top == 0:
             return None  # every register form rules its header; a page without one is not this layout
         body = top + CELL_INSET_PX
+        # Cells are cut and read from copies without rule pieces (a cell holding only those is blank); damage flags
+        # still come from the mask, and the restored page itself is not changed.
+        work = _erase_column_rules(work, work_xs)
+        page = _erase_column_rules(restored, [round(x * f) for x in work_xs], reach=round(EDGE_RULE_PX * f))
+
+        def full(box: CellBox) -> CellBox:
+            if f == 1.0:
+                return box
+            hh, ww = restored.shape
+            x0, y0 = min(ww - 1, round(box.x * f)), min(hh - 1, round(box.y * f))
+            return CellBox(
+                x=x0, y=y0, w=max(1, min(ww - x0, round(box.w * f))), h=max(1, min(hh - y0, round(box.h * f)))
+            )
+
+        def read(box: CellBox) -> CellReading:
+            return self._read_cell(page, mask, unrestored, full(box))
 
         def entries(band: Band | None) -> list[CellBox]:
             if band is None:
@@ -626,33 +851,61 @@ class TableExtractor:
                 return []
             return [
                 CellBox(x=x0, y=body + a, w=x1 - x0, h=max(1, b - a))
-                for a, b in split_text_lines(_without_edge_rules(restored[body:, x0:x1]))
+                for a, b in split_text_lines(_without_edge_rules(work[body:, x0:x1]))
             ]
 
-        owners = entries(layout.owner)
-        if not owners:
+        # Owner entries: each line is read on its own (the OCR reads single lines); a line joins the entry above it
+        # when the layout allows it and its words carry that entry on (a long name written on two lines).
+        ox0, ox1 = work_layout.owner[0] + CELL_INSET_PX, work_layout.owner[1] - CELL_INSET_PX
+        if ox1 <= ox0:
             return None
+        spans, links = owner_lines(_without_edge_rules(work[body:, ox0:ox1]))
+        if not spans:
+            return None
+        line_boxes = [CellBox(x=ox0, y=body + a, w=ox1 - ox0, h=max(1, b - a)) for a, b in spans]
+        line_cells = [read(b) for b in line_boxes]
+        groups: list[list[int]] = [[0]]
+        for k in range(1, len(spans)):
+            link = links[k - 1]
+            if link == "same" or (link == "maybe" and continues_entry(line_cells[k - 1].text, line_cells[k].text)):
+                groups[-1].append(k)
+            else:
+                groups.append([k])
+        owners = []
+        for g in groups:
+            first, last = line_boxes[g[0]], line_boxes[g[-1]]
+            owners.append(CellBox(x=ox0, y=first.y, w=ox1 - ox0, h=last.y + last.h - first.y))
+        owner_cells = [_join_lines([line_cells[k] for k in g]) for g in groups]
         # A written number is not much shorter than a written line; the slanted end of an owner's underline running into
         # the khatooni column is a sliver, and taking it as a new number would end the carry-down early.
-        min_h = 0.35 * float(np.median([b.h for b in owners]))
+        min_h = 0.25 * float(np.median([b.h for b in line_boxes]))
         carried = {
-            field: [(box, self._read_cell(restored, mask, unrestored, box)) for box in entries(band) if box.h >= min_h]
-            for field, band in (("khewat_no", layout.khewat), ("khatooni_no", layout.khatooni))
+            field: [(box, read(box)) for box in entries(band) if box.h >= min_h]
+            for field, band in (("khewat_no", work_layout.khewat), ("khatooni_no", work_layout.khatooni))
         }
-        sx0, sx1 = layout.share[0] + CELL_INSET_PX, layout.share[1] - CELL_INSET_PX
+        sx0, sx1 = work_layout.share[0] + CELL_INSET_PX, work_layout.share[1] - CELL_INSET_PX
+        # The share is written in one of the narrow share columns; reading all of them as one cell read the rules
+        # between them too. Each owner's share is read from the column with the most ink beside the owner.
+        share_cols = [
+            (a + CELL_INSET_PX, b - CELL_INSET_PX)
+            for a, b in zip(work_xs[:-1], work_xs[1:], strict=True)
+            if a >= work_layout.share[0] - 1 and b <= work_layout.share[1] + 1 and b - a > 2 * CELL_INSET_PX
+        ]
 
         rows: list[JamabandiRow] = []
-        texts: list[dict[str, str]] = []
         for i, owner_box in enumerate(owners):
             row = JamabandiRow(row_id=f"r{i:03d}")
             raw_text: dict[str, str] = {}
-            self._fill(
-                row, "owner_details", owner_box, self._read_cell(restored, mask, unrestored, owner_box), raw_text
-            )
+            self._fill(row, "owner_details", full(owner_box), owner_cells[i], raw_text)
             if sx1 > sx0:
                 share_box = CellBox(x=sx0, y=owner_box.y, w=sx1 - sx0, h=owner_box.h)
-                share_cell = self._read_cell(restored, mask, unrestored, share_box)
-                self._fill(row, "share_fraction", share_box, share_cell, raw_text)
+                y0, y1 = owner_box.y, owner_box.y + owner_box.h
+                inked = [(int((work[y0:y1, a:b] == 0).sum()), a, b) for a, b in share_cols]
+                if len(inked) > 1 and max(inked)[0] > 0:
+                    _, a, b = max(inked)
+                    share_box = CellBox(x=a, y=owner_box.y, w=b - a, h=owner_box.h)
+                share_cell = read(share_box)
+                self._fill(row, "share_fraction", full(share_box), share_cell, raw_text)
                 # Real share columns hold more than the fraction (sub-shares, marks). What does not read as a share
                 # stays on the row for the clerk to check, instead of the whole page being thrown away.
                 if (
@@ -673,16 +926,136 @@ class TableExtractor:
                 ]
                 if above:
                     box, cell = above[-1]
-                    self._fill(row, field, box, cell, raw_text)
+                    self._fill(row, field, full(box), cell, raw_text)
             if self.row_parser is not None:
                 self.row_parser.apply(row, raw_text)
             rows.append(row)
-            texts.append(raw_text)
+        khasra_lines = self._read_khasra_lines(work, body, work_layout, read, full, carried.get("khewat_no", []))
         if to_page is not None:
             for row in rows:
-                row.cells = {f: _move_box(b, to_page, restored.shape) for f, b in row.cells.items()}
-        log.info("Read %d owner entries from a register page (%d columns)", len(rows), len(xs) - 1)
-        return JamabandiRecord(rows=rows)
+                row.cells = {f_: _move_box(b, to_page, restored.shape) for f_, b in row.cells.items()}
+            for ln in khasra_lines:
+                ln.cells = {f_: _move_box(b, to_page, restored.shape) for f_, b in ln.cells.items()}
+        log.info(
+            "Read %d owner entries and %d khasra lines from a register page (%d columns)",
+            len(rows),
+            len(khasra_lines),
+            len(xs) - 1,
+        )
+        return JamabandiRecord(rows=rows, khasra_lines=khasra_lines)
+
+    def _read_khasra_lines(
+        self,
+        work: np.ndarray,
+        body: int,
+        layout: RegisterColumns,
+        read: Callable[[CellBox], CellReading],
+        full: Callable[[CellBox], CellBox],
+        khewats: list[tuple[CellBox, CellReading]],
+    ) -> list[KhasraLine]:
+        """The khasra and area columns, one ``KhasraLine`` per written line, each in the holding beside it.
+
+        Lines are found in the area column (an area is written on every line, the khasra cell of a total line is
+        often blank). A short rule across the area column marks the line under it as the holding's total. With two
+        area parts the right one is read as kanal and the left one as marla; with one, its text is parsed whole.
+        """
+        if layout.area is None:
+            return []
+        ax0, ax1 = layout.area[0] + CELL_INSET_PX, layout.area[1] - CELL_INSET_PX
+        kx0, kx1 = layout.khasra[0] + CELL_INSET_PX, layout.khasra[1] - CELL_INSET_PX
+        if ax1 <= ax0:
+            return []
+        # The khasra and area columns side by side (area on the left), without the pieces of their rules. Cells are
+        # cut tight around the digits in it: a rule piece at a cell's edge was read as one more "1".
+        nx0, nx1 = ax0, max(ax1, kx1)
+        rules = [layout.area[0], *(b for a, b in layout.area_parts[1:]), layout.area[1], layout.khasra[1]]
+        # Underlines first: a rule piece hanging from the total's rule is one blob with it, too wide to be a piece.
+        nums = (_without_edge_rules(work[body:, nx0:nx1]) == 0).astype(np.uint8)
+        under, underline_rows = _find_underlines(nums[:, : ax1 - nx0])
+        nums[:, : ax1 - nx0][under > 0] = 0
+        nums = _without_rule_pieces(nums, [x - nx0 for x in rules])
+        ink = nums[:, : ax1 - nx0]
+
+        def tight(x0: int, x1: int, a: int, b: int, pad: int = 2) -> CellBox:
+            """The digits written in columns x0..x1 between body rows a..b, or the whole cell when it is blank."""
+            region = nums[max(0, a) : b, x0 - nx0 : x1 - nx0]
+            cols, rows = np.flatnonzero(region.any(axis=0)), np.flatnonzero(region.any(axis=1))
+            if not cols.size:
+                return CellBox(x=x0, y=body + a, w=max(1, x1 - x0), h=max(1, b - a))
+            left, right = max(x0, x0 + int(cols[0]) - pad), min(x1, x0 + int(cols[-1]) + 1 + pad)
+            top, bottom = max(0, a) + int(rows[0]), max(0, a) + int(rows[-1]) + 1
+            return CellBox(x=left, y=body + max(0, top - pad), w=right - left, h=bottom - top + 2 * pad)
+
+        writing = ink * (under == 0)
+        runs = []
+        for a, b in _split_runs(ink, under, underline_rows, 2, 4)[0]:
+            rows = np.flatnonzero(writing[a:b].any(axis=1))  # the digits, without rule rows at the ends
+            if rows.size:
+                runs.append((a + int(rows[0]), a + int(rows[-1]) + 1))
+        if not runs:
+            return []
+        # A number is about a written line tall; a sliver is a loose stroke, not a line.
+        min_h = 0.25 * float(np.median([b - a for a, b in runs]))
+        parts = [(a + CELL_INSET_PX, b - CELL_INSET_PX) for a, b in layout.area_parts if b - a > 2 * CELL_INSET_PX] or [
+            (ax0, ax1)
+        ]
+        lines: list[KhasraLine] = []
+        previous_bottom = 0
+        for a, b in runs:
+            if b - a < min_h:
+                continue
+            # The total's rule lies between this line and the one above it (or on this line's top rows).
+            is_total = bool(underline_rows[previous_bottom : a + max(1, (b - a) // 3)].any())
+            previous_bottom = b
+            y, h = body + a, b - a
+            line = KhasraLine(line_id=f"k{len(lines):03d}", is_total=is_total)
+            if kx1 > kx0:
+                box = tight(kx0, kx1, a - max(2, h // 8), b + max(2, h // 8))  # its digits can be a little taller
+                self._fill_khasra(line, "khasra_no", full(box), [read(box)])
+            area_boxes = [tight(x0, x1, a, b) for x0, x1 in parts]
+            area_cells = [read(bx) for bx in area_boxes]
+            union = CellBox(x=parts[-1][0], y=y, w=parts[0][1] - parts[-1][0], h=h)
+            if not self._fill_khasra(line, "area", full(union), area_cells) and not line.khasra_no:
+                continue  # nothing written on this line
+            if is_total and _KHASRA_NO_RE.fullmatch(line.khasra_no):
+                line.is_total = False  # a line with its own khasra number is a field, whatever is ruled above it
+            # The holding: the khewat number written last at or above this line.
+            above = [(box, cell) for box, cell in khewats if box.y + box.h // 2 <= y + h and not cell.blank]
+            if above:
+                box, cell = above[-1]
+                line.khewat_no = ILLEGIBLE if cell.unrestored else cell.text
+                line.cells["khewat_no"] = full(box)
+            lines.append(line)
+        # Some registers rule under every entry, across the area column too: there a rule marks no total.
+        if sum(ln.is_total for ln in lines) * 2 > len(lines):
+            for ln in lines:
+                ln.is_total = False
+        return lines
+
+    def _fill_khasra(self, line: KhasraLine, field: str, box: CellBox, cells: list[CellReading]) -> bool:
+        """Put a khasra or area reading on its line with flags, as ``_fill`` does for rows. False when blank."""
+        line.cells[field] = box
+        if all(c.blank for c in cells):
+            return False
+        if any(c.touches_damage for c in cells):
+            line.reconstructed_flags.append(field)
+        if any(c.unrestored for c in cells):
+            line.illegible_fields.append(field)
+            if field == "khasra_no":
+                line.khasra_no = ILLEGIBLE
+            return True
+        confident = min(c.confidence for c in cells) >= self.min_confidence
+        if field == "khasra_no":
+            line.khasra_no = normalize_digits(cells[0].text).strip()
+        else:
+            area = _area_from_parts([c.text for c in cells])
+            if area is None:
+                confident = False
+            else:
+                line.area = area
+        if not confident:
+            line.low_confidence_fields.append(field)
+        return True
 
     def _looks_like_register(self, texts: list[dict[str, str]], n_columns: int) -> bool:
         """A Jamabandi table has all the register columns, and its rows carry shares and areas that parse.

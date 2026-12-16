@@ -246,7 +246,10 @@ def _row_payload(rows: list[JamabandiRow]) -> list[dict[str, Any]]:
 def build_auditor_graph(llm: LLMClient | None = None):
     def arithmetic(state: AuditState) -> AuditState:
         record = state["record"]
-        return {"rows": record.rows, "checks": revenue_math.run_all_checks(record.rows, record.khasra_total)}
+        return {
+            "rows": record.rows,
+            "checks": revenue_math.run_all_checks(record.rows, record.khasra_total, record.khasra_lines),
+        }
 
     def terminology(state: AuditState) -> AuditState:
         return {"terminology": revenue_math.find_terminology(state["rows"])}
@@ -309,7 +312,7 @@ def audit_record(record: JamabandiRecord, llm: LLMClient | None = None) -> Audit
         status=revenue_math.overall_status(checks),  # type: ignore[arg-type]
         checks=checks,
         terminology=state.get("terminology", []),
-        notes=owner_notes(record.rows),
+        notes=owner_notes(record.rows) + revenue_math.check_khasra_lines(record.khasra_lines)[1],
         llm_notes=state.get("llm_notes"),
         llm_used=bool(state.get("llm_used")),
     )

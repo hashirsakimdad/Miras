@@ -73,6 +73,10 @@ running, the live OpenAPI schema is at `/docs`.
 
 `JamabandiRow` = `{row_id, khewat_no, khatooni_no, owner_details, share_fraction, share_value, land_area: {kanal, marla,
 sarsahi}, reconstructed_flags[], illegible_fields[], low_confidence_fields[], verified_fields[], cells: {field: {x,y,w,h}}}`.
+`JamabandiRecord` = `{rows[], khasra_total, khasra_lines[]}`; `KhasraLine` = `{line_id, khewat_no, khasra_no, area: {kanal,
+marla, sarsahi}, is_total, reconstructed_flags[], illegible_fields[], low_confidence_fields[], verified_fields[], cells}`
+(field keys `khasra_no`, `area`). `PUT /rows` takes optional `khasra_lines` (left out: the stored lines are kept); the
+server keeps its own flags on them as on rows, and sign-off needs their flagged cells verified too.
 Field keys: `khewat_no`, `khatooni_no`, `owner_details`, `share_fraction`, `land_area`.
 The server owns `reconstructed_flags`, `illegible_fields`, `low_confidence_fields` and `cells`. On `PUT` it keeps its
 own copies and ignores whatever the client sends for them. The client edits the values and `verified_fields`.
