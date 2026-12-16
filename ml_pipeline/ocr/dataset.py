@@ -10,7 +10,8 @@ Supported layouts (as published on Kaggle; found anywhere under the given roots)
 * **Form lines** (Kaggle ``80cleanocrlines``) - a CSV with ``Labels`` and ``path`` columns beside ``Images/``.
 * **Manifest** - any ``*.ocr.csv`` with ``image,text`` columns (paths relative to the CSV). Use this for real
   register cells once clerks have typed them. Optional ``source`` and ``group`` (rows sharing a group stay in one
-  split, e.g. a register page) columns.
+  split, e.g. a register page) columns, and ``split`` (train/val/test) to keep a dataset's published split.
+  ``prepare_numbers.py`` writes one for real handwritten numbers (CVL digit strings, MathWriting).
 
 Only real handwriting is trained on: the owner ruled out synthetic data (2026-12-16). "Urdu OCR data" (``main.csv``)
 is computer-rendered font text and manifests whose source names synthetic data (``synth...``) are skipped;
@@ -205,7 +206,11 @@ def find_manifests(root: Path | FileIndex) -> list[Sample]:
                 if source.lower().startswith("synth"):
                     continue  # synthetic cells are not trained on
                 if img.exists() and text:
-                    out.append(Sample(img, text, source, f"{source}:" + (row.get("group") or img.stem)))
+                    split = (row.get("split") or "").strip().lower()
+                    group = (
+                        split if split in ("train", "val", "test") else f"{source}:" + (row.get("group") or img.stem)
+                    )
+                    out.append(Sample(img, text, source, group))  # a published split column is kept as it is
     return out
 
 
