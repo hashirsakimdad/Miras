@@ -88,6 +88,41 @@ def render_table_image(doc: Document, width: int = 1600) -> Image.Image:
     return img
 
 
+def render_khasra_image(doc: Document, width: int = 1600) -> Image.Image | None:
+    """The khasra lines as a table (khewat, khasra, area), totals in bold rows; ``None`` when there are none."""
+    lines = doc.record.khasra_lines if doc.record else []
+    if not lines:
+        return None
+    headers = (("khewat_no", "Khewat"), ("khasra_no", "Khasra no."), ("area", "Area K-M-S"))
+    widths = [0.2, 0.4, 0.4]  # right-to-left
+    row_h, pad = 70, 14
+    img = Image.new("RGB", (width, row_h * (len(lines) + 1) + 2), "white")
+    draw = ImageDraw.Draw(img)
+    for r in range(len(lines) + 1):
+        y0 = r * row_h
+        for i, (field, title) in enumerate(headers):
+            right = width - int(sum(widths[:i]) * width)
+            x0, x1 = right - int(widths[i] * width), right
+            if r == 0:
+                fill, text = (230, 230, 230), title
+            else:
+                ln = lines[r - 1]
+                if field == "area":
+                    text = format_area(ln.area)
+                elif field == "khasra_no":
+                    text = "Total" if ln.is_total else ln.khasra_no
+                else:
+                    text = ln.khewat_no
+                pending = field in ln.reconstructed_flags and field not in ln.verified_fields
+                unread = field in ln.illegible_fields and field not in ln.verified_fields
+                fill = RED if unread else (AMBER if pending else ((240, 240, 240) if ln.is_total else "white"))
+            draw.rectangle(
+                [x0, y0, x1, y0 + row_h], fill=fill, outline="black", width=4 if r and lines[r - 1].is_total else 2
+            )
+            _draw_fitted(draw, text, (x0 + pad, x1 - pad), y0 + row_h // 2, size=26)
+    return img
+
+
 def _is_rtl(text: str) -> bool:
     return any("؀" <= ch <= "ۿ" or "ݐ" <= ch <= "ݿ" for ch in text)
 
@@ -142,6 +177,9 @@ def export_pdf(doc: Document, overlay_png: bytes | None, content_sha: str) -> by
     overlay = Image.open(io.BytesIO(overlay_png)).convert("RGB") if overlay_png else None
     page(overlay, f"{doc.filename} - restored page (amber = AI-reconstructed, red = manual entry)")
     page(render_table_image(doc), "Extracted Jamabandi rows")
+    khasra = render_khasra_image(doc)
+    if khasra is not None:
+        page(khasra, "Khasra lines and areas (shaded = holding total)")
     if doc.audit:
         lines = [f"Audit status: {doc.audit.status.upper()} (LLM review: {'yes' if doc.audit.llm_used else 'no'})"]
         lines += [f"[{c.status.upper()}] {c.name}: {c.message}" for c in doc.audit.checks]

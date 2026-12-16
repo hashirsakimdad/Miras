@@ -32,6 +32,36 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-16 — Backend, OCR & Frontend (Claude Code) — Khasra numbers and areas read; khasra sums audited
+- **Status:** Done. Branch `feat/khasra-area` (on top of `feat/two-line-entries`).
+- **Summary:** The khasra and area columns were found but not read. Now each written line becomes a `KhasraLine`
+  (khewat it is written in, khasra number, area, whether it is the holding's written total).
+  - Reader (`_read_khasra_lines`): lines are found in the area column; underlines are taken out first, then thin
+    pieces of column rules (`_without_rule_pieces`; they had become lines read as 1 or 0); each cell is cut tight
+    to its digits (a rule piece at a cell's edge was read as one more 1). Two area parts: right = kanal, left =
+    marla (`_area_from_parts`). A line under a short rule in the area column is a total, unless its khasra cell
+    reads as a khasra number (245, 245/1) or most lines have a rule above them (registers that rule under every
+    entry: the 2011 page). The holding is the khewat number carried down, as for owners.
+  - Audit (`revenue_math.check_khasra_lines`): `khasra_bounds` (marla < 20, sarsahi < 9) and `khasra_sum` per
+    holding (lines since the previous total must add up to the total; 20 Marla = 1 Kanal). A holding with no
+    written total gets a note (may continue on the next page), not a failed check. Illegible areas: incomplete.
+  - API: `JamabandiRecord.khasra_lines`; `PUT /rows` takes optional `khasra_lines` (left out = kept). Server keeps
+    its flags; sign-off needs flagged khasra cells verified. PDF export has a khasra page. AGENTS.md updated.
+  - Frontend: khasra cells are fields (`khasra`, `khasra_area`) in the same review flow; `KhasraTable` under the
+    owner table, grouped by holding, totals ruled; checks list shows khasra sums. The total marker is the khasra
+    cell: empty or میزان = total. A failed sum flags both cells of its lines so a wrong total can be fixed.
+  - Page maker: kanal now in the right area part (was left), most holdings get a ruled total, answer key
+    `RegisterPage.khasra`; holdings are as tall as their khasra lines (they ran into the next holding).
+    Scorer `ml_pipeline/evaluation/khasra_reading_eval.py`.
+- **Tests / Verification:** 9 new tests; full suite passes; ruff, eslint, tsc clean. Normal-size pages (15): every
+  written line found (217 read for 215), holding 97.7 %, totals 98.1 %, khasra number 78.6 %, area 58.6 %. Phone
+  size (8): found and holding 100 %, totals 98 %, khasra 94.4 %, area 70.1 %. 87 % of misread numbers are flagged
+  for the clerk, and a wrong area fails the khasra sum. Real 2011 page: 8 lines, no false totals, all flagged
+  (the photo is too small to read).
+- **Known limits / follow-up:** the OCR reads 1-2 digit numbers poorly (padding or enlarging the crop does not
+  help: 53 %), so the next OCR training should add short number cells. Owner rows' `land_area` is still not
+  filled (area is per khasra, not per owner); `khasra_total` stays the clerk's entry.
+
 ### 2026-12-16 — Backend & OCR (Claude Code) — Owner names written on two lines
 - **Status:** Done. Branch `feat/two-line-entries` (on top of `ml/register-ocr-chain`).
 - **Summary:** A long owner entry (name, parentage, qaum, sakin) is often written on two lines. The reader made

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -21,7 +22,7 @@ import cv2
 import numpy as np
 
 from backend.app.agents.revenue_math import normalize_digits, parse_share
-from backend.app.schemas.document import ILLEGIBLE, CellBox, JamabandiRecord, JamabandiRow, LandArea
+from backend.app.schemas.document import ILLEGIBLE, CellBox, JamabandiRecord, JamabandiRow, KhasraLine, LandArea
 
 log = logging.getLogger(__name__)
 
@@ -327,6 +328,21 @@ def _without_edge_rules(band: np.ndarray, edge: int = EDGE_RULE_PX) -> np.ndarra
     return out
 
 
+def _without_rule_pieces(ink: np.ndarray, rules: list[int], reach: int = 4, thin: int = 4) -> np.ndarray:
+    """``ink`` (1 = ink) without thin vertical pieces on a column rule (x positions ``rules``, band coordinates).
+
+    Pieces of a broken rule too short to be erased as a rule are left inside narrow number columns, where each one
+    became a "line" of its own (read as 1 or 0). Writing stands off the rule; a piece is thin and on it.
+    """
+    n, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    out = ink.copy()
+    for i in range(1, n):
+        x, y, w, h = stats[i, :4]
+        if w <= thin and h > w and any(abs(x + w / 2 - r) <= reach for r in rules):
+            out[y : y + h, x : x + w][ink[y : y + h, x : x + w] > 0] = 0
+    return out
+
+
 def _find_underlines(ink: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The underline strokes in a column band (``ink``: 1 = ink) and the rows they are on (see ``split_text_lines``)."""
     h, w = ink.shape
@@ -553,6 +569,26 @@ def parse_land_area(text: str) -> LandArea | None:
 
 
 Band = tuple[int, int]
+_KHASRA_NO_RE = re.compile(r"\d+(\s*/\s*\d+)*")  # 245, 245/1, 245/1/2
+
+
+def _area_from_parts(texts: list[str]) -> LandArea | None:
+    """Area from its sub-columns, right to left: ``["4", "12"]`` -> 4 kanal 12 marla (a third part is sarsahi).
+
+    One part holds the whole area (``"4-12"``). A blank part reads as 0; a part that is not one number fails.
+    """
+    if len(texts) == 1:
+        return parse_land_area(texts[0])
+    values: list[float] = []
+    for text in texts:
+        nums = _AREA_NUM_RE.findall(normalize_digits(text))
+        if len(nums) > 1:
+            return None
+        values.append(float(nums[0]) if nums else 0.0)
+    values += [0.0] * (3 - len(values))
+    if not values[0].is_integer() or not values[1].is_integer():
+        return None
+    return LandArea(kanal=int(values[0]), marla=int(values[1]), sarsahi=values[2])
 
 
 @dataclass(frozen=True)
@@ -565,6 +601,7 @@ class RegisterColumns:
     khatooni: Band | None = None
     khewat: Band | None = None
     area: Band | None = None
+    area_parts: tuple[Band, ...] = ()  # the area column's narrow parts, right to left (kanal, then marla)
 
 
 def match_register_columns(xs: list[int]) -> RegisterColumns | None:
@@ -620,6 +657,7 @@ def match_register_columns(xs: list[int]) -> RegisterColumns | None:
         khewat=right[1] if len(right) >= 2 else None,
         khasra=khasra,
         area=area,
+        area_parts=tuple(parts),
     )
 
 
@@ -892,11 +930,132 @@ class TableExtractor:
             if self.row_parser is not None:
                 self.row_parser.apply(row, raw_text)
             rows.append(row)
+        khasra_lines = self._read_khasra_lines(work, body, work_layout, read, full, carried.get("khewat_no", []))
         if to_page is not None:
             for row in rows:
                 row.cells = {f_: _move_box(b, to_page, restored.shape) for f_, b in row.cells.items()}
-        log.info("Read %d owner entries from a register page (%d columns)", len(rows), len(xs) - 1)
-        return JamabandiRecord(rows=rows)
+            for ln in khasra_lines:
+                ln.cells = {f_: _move_box(b, to_page, restored.shape) for f_, b in ln.cells.items()}
+        log.info(
+            "Read %d owner entries and %d khasra lines from a register page (%d columns)",
+            len(rows),
+            len(khasra_lines),
+            len(xs) - 1,
+        )
+        return JamabandiRecord(rows=rows, khasra_lines=khasra_lines)
+
+    def _read_khasra_lines(
+        self,
+        work: np.ndarray,
+        body: int,
+        layout: RegisterColumns,
+        read: Callable[[CellBox], CellReading],
+        full: Callable[[CellBox], CellBox],
+        khewats: list[tuple[CellBox, CellReading]],
+    ) -> list[KhasraLine]:
+        """The khasra and area columns, one ``KhasraLine`` per written line, each in the holding beside it.
+
+        Lines are found in the area column (an area is written on every line, the khasra cell of a total line is
+        often blank). A short rule across the area column marks the line under it as the holding's total. With two
+        area parts the right one is read as kanal and the left one as marla; with one, its text is parsed whole.
+        """
+        if layout.area is None:
+            return []
+        ax0, ax1 = layout.area[0] + CELL_INSET_PX, layout.area[1] - CELL_INSET_PX
+        kx0, kx1 = layout.khasra[0] + CELL_INSET_PX, layout.khasra[1] - CELL_INSET_PX
+        if ax1 <= ax0:
+            return []
+        # The khasra and area columns side by side (area on the left), without the pieces of their rules. Cells are
+        # cut tight around the digits in it: a rule piece at a cell's edge was read as one more "1".
+        nx0, nx1 = ax0, max(ax1, kx1)
+        rules = [layout.area[0], *(b for a, b in layout.area_parts[1:]), layout.area[1], layout.khasra[1]]
+        # Underlines first: a rule piece hanging from the total's rule is one blob with it, too wide to be a piece.
+        nums = (_without_edge_rules(work[body:, nx0:nx1]) == 0).astype(np.uint8)
+        under, underline_rows = _find_underlines(nums[:, : ax1 - nx0])
+        nums[:, : ax1 - nx0][under > 0] = 0
+        nums = _without_rule_pieces(nums, [x - nx0 for x in rules])
+        ink = nums[:, : ax1 - nx0]
+
+        def tight(x0: int, x1: int, a: int, b: int, pad: int = 2) -> CellBox:
+            """The digits written in columns x0..x1 between body rows a..b, or the whole cell when it is blank."""
+            region = nums[max(0, a) : b, x0 - nx0 : x1 - nx0]
+            cols, rows = np.flatnonzero(region.any(axis=0)), np.flatnonzero(region.any(axis=1))
+            if not cols.size:
+                return CellBox(x=x0, y=body + a, w=max(1, x1 - x0), h=max(1, b - a))
+            left, right = max(x0, x0 + int(cols[0]) - pad), min(x1, x0 + int(cols[-1]) + 1 + pad)
+            top, bottom = max(0, a) + int(rows[0]), max(0, a) + int(rows[-1]) + 1
+            return CellBox(x=left, y=body + max(0, top - pad), w=right - left, h=bottom - top + 2 * pad)
+
+        writing = ink * (under == 0)
+        runs = []
+        for a, b in _split_runs(ink, under, underline_rows, 2, 4)[0]:
+            rows = np.flatnonzero(writing[a:b].any(axis=1))  # the digits, without rule rows at the ends
+            if rows.size:
+                runs.append((a + int(rows[0]), a + int(rows[-1]) + 1))
+        if not runs:
+            return []
+        # A number is about a written line tall; a sliver is a loose stroke, not a line.
+        min_h = 0.25 * float(np.median([b - a for a, b in runs]))
+        parts = [(a + CELL_INSET_PX, b - CELL_INSET_PX) for a, b in layout.area_parts if b - a > 2 * CELL_INSET_PX] or [
+            (ax0, ax1)
+        ]
+        lines: list[KhasraLine] = []
+        previous_bottom = 0
+        for a, b in runs:
+            if b - a < min_h:
+                continue
+            # The total's rule lies between this line and the one above it (or on this line's top rows).
+            is_total = bool(underline_rows[previous_bottom : a + max(1, (b - a) // 3)].any())
+            previous_bottom = b
+            y, h = body + a, b - a
+            line = KhasraLine(line_id=f"k{len(lines):03d}", is_total=is_total)
+            if kx1 > kx0:
+                box = tight(kx0, kx1, a - max(2, h // 8), b + max(2, h // 8))  # its digits can be a little taller
+                self._fill_khasra(line, "khasra_no", full(box), [read(box)])
+            area_boxes = [tight(x0, x1, a, b) for x0, x1 in parts]
+            area_cells = [read(bx) for bx in area_boxes]
+            union = CellBox(x=parts[-1][0], y=y, w=parts[0][1] - parts[-1][0], h=h)
+            if not self._fill_khasra(line, "area", full(union), area_cells) and not line.khasra_no:
+                continue  # nothing written on this line
+            if is_total and _KHASRA_NO_RE.fullmatch(line.khasra_no):
+                line.is_total = False  # a line with its own khasra number is a field, whatever is ruled above it
+            # The holding: the khewat number written last at or above this line.
+            above = [(box, cell) for box, cell in khewats if box.y + box.h // 2 <= y + h and not cell.blank]
+            if above:
+                box, cell = above[-1]
+                line.khewat_no = ILLEGIBLE if cell.unrestored else cell.text
+                line.cells["khewat_no"] = full(box)
+            lines.append(line)
+        # Some registers rule under every entry, across the area column too: there a rule marks no total.
+        if sum(ln.is_total for ln in lines) * 2 > len(lines):
+            for ln in lines:
+                ln.is_total = False
+        return lines
+
+    def _fill_khasra(self, line: KhasraLine, field: str, box: CellBox, cells: list[CellReading]) -> bool:
+        """Put a khasra or area reading on its line with flags, as ``_fill`` does for rows. False when blank."""
+        line.cells[field] = box
+        if all(c.blank for c in cells):
+            return False
+        if any(c.touches_damage for c in cells):
+            line.reconstructed_flags.append(field)
+        if any(c.unrestored for c in cells):
+            line.illegible_fields.append(field)
+            if field == "khasra_no":
+                line.khasra_no = ILLEGIBLE
+            return True
+        confident = min(c.confidence for c in cells) >= self.min_confidence
+        if field == "khasra_no":
+            line.khasra_no = normalize_digits(cells[0].text).strip()
+        else:
+            area = _area_from_parts([c.text for c in cells])
+            if area is None:
+                confident = False
+            else:
+                line.area = area
+        if not confident:
+            line.low_confidence_fields.append(field)
+        return True
 
     def _looks_like_register(self, texts: list[dict[str, str]], n_columns: int) -> bool:
         """A Jamabandi table has all the register columns, and its rows carry shares and areas that parse.

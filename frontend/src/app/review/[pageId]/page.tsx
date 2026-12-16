@@ -9,6 +9,7 @@ import { useReviewStore } from "@/lib/store";
 import ImageViewer from "@/components/review/ImageViewer";
 import Inspector from "@/components/review/Inspector";
 import JamabandiTable from "@/components/review/JamabandiTable";
+import KhasraTable from "@/components/review/KhasraTable";
 import LayerToggle, { type Layer } from "@/components/review/LayerToggle";
 import ThumbRail from "@/components/review/ThumbRail";
 
@@ -114,6 +115,7 @@ export default function ReviewPage() {
           onSelect={selectField}
         />
         <JamabandiTable page={page} selectedId={selectedId} onSelect={selectField} />
+        <KhasraTable page={page} selectedId={selectedId} onSelect={selectField} />
       </div>
 
       <div className="w-full lg:w-[360px] xl:w-[380px]">

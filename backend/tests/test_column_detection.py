@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.app.schemas.document import ILLEGIBLE
+from backend.app.schemas.document import ILLEGIBLE, LandArea
 from backend.app.services.inference import RestorationService
 from backend.app.services.ocr_service import (
     TableExtractor,
@@ -378,3 +378,36 @@ def test_names_written_on_two_lines_are_one_owner_each() -> None:
     score = score_page(page, CRNNEngine(CRNN_WEIGHTS))
     n = score["owners"]
     assert score["rows"] <= n + 1 and score["owner"] >= n - 1
+
+
+def test_area_from_its_parts() -> None:
+    from backend.app.services.ocr_service import _area_from_parts
+
+    assert _area_from_parts(["۴", "۱۲"]) == LandArea(kanal=4, marla=12)
+    assert _area_from_parts(["4", ""]) == LandArea(kanal=4)
+    assert _area_from_parts(["4-12"]) == LandArea(kanal=4, marla=12)
+    assert _area_from_parts(["4 1", "2"]) is None  # one part holds one number
+    assert _area_from_parts(["4.5", "2"]) is None
+
+
+def test_rule_pieces_go_but_digits_beside_the_rule_stay() -> None:
+    from backend.app.services.ocr_service import _without_rule_pieces
+
+    ink = np.zeros((60, 40), np.uint8)
+    ink[5:20, 19:21] = 1  # a piece of the rule at x = 20
+    ink[30:44, 26:28] = 1  # a "1" written 6 px off the rule
+    ink[50:53, 10:30] = 1  # a stroke across the rule is not a piece of it
+    out = _without_rule_pieces(ink, [20])
+    assert not out[5:20].any() and out[30:44].sum() == ink[30:44].sum() and out[50:53].sum() == ink[50:53].sum()
+
+
+def test_khasra_lines_and_totals_are_found_in_their_holdings() -> None:
+    from ml_pipeline.dataset_gen.synthesize_register import make_register_page
+    from ml_pipeline.evaluation.khasra_reading_eval import score_page
+
+    for seed in (5000, 5003):
+        page = make_register_page(np.random.default_rng(seed), seed=seed)
+        res = score_page(page)
+        assert res["totals"] >= 1
+        assert res["found"] == res["lines"] and res["total"] >= res["lines"] - 1, res
+        assert res["placed"] >= res["lines"] - 1, res

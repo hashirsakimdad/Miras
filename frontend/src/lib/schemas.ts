@@ -4,8 +4,22 @@ import { z } from "zod";
 export const FieldFlagSchema = z.enum(["ok", "reconstructed", "unsure", "math_error", "illegible"]);
 export type FieldFlag = z.infer<typeof FieldFlagSchema>;
 
-export const FieldColumnSchema = z.enum(["khewat", "khatooni", "owner", "share", "area"]);
+// khasra / khasra_area: a line of the khasra and area columns (not one per owner; see KhasraTable).
+export const FieldColumnSchema = z.enum(["khewat", "khatooni", "owner", "share", "area", "khasra", "khasra_area"]);
 export type FieldColumn = z.infer<typeof FieldColumnSchema>;
+
+export const FIELD_LABELS: Record<FieldColumn, string> = {
+  khewat: "Khewat",
+  khatooni: "Khatooni",
+  owner: "Owner",
+  share: "Share",
+  area: "Area",
+  khasra: "Khasra",
+  khasra_area: "Khasra area",
+};
+
+// What a khasra line shows in its khasra cell when it is a holding's written total.
+export const KHASRA_TOTAL = "میزان";
 
 export const FieldSchema = z.object({
   id: z.string(),
@@ -18,6 +32,10 @@ export const FieldSchema = z.object({
   confidence: z.number(),
   reason: z.string().optional(),
   bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+  // Khasra fields only: the line they are on, its holding, and whether the line is the holding's total.
+  line: z.string().optional(),
+  khewat: z.string().optional(),
+  total: z.boolean().optional(),
 });
 export type Field = z.infer<typeof FieldSchema>;
 
@@ -48,6 +66,8 @@ export const PageSchema = z.object({
       sarsahi: z.number(),
     }),
     areaOk: z.boolean(),
+    // Holdings whose khasra areas were checked against a written total, and how many matched.
+    khasraSums: z.object({ pass: z.number(), total: z.number() }).optional(),
     // Advisory notes for the clerk: from code, then checked LLM findings. They never block sign-off.
     notes: z.array(z.string()).optional(),
   }),

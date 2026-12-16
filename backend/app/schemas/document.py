@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 ILLEGIBLE = "[ILLEGIBLE — MANUAL ENTRY REQUIRED]"
 FIELD_KEYS: tuple[str, ...] = ("khewat_no", "khatooni_no", "owner_details", "share_fraction", "land_area")
+KHASRA_FIELD_KEYS: tuple[str, ...] = ("khasra_no", "area")
 
 DocumentStatus = Literal["uploaded", "restored", "audited", "signed_off"]
 CheckStatus = Literal["pass", "fail", "incomplete"]
@@ -48,9 +49,31 @@ class JamabandiRow(BaseModel):
     verified_fields: list[str] = Field(default_factory=list)
 
 
+class KhasraLine(BaseModel):
+    """One line of the khasra and area columns: a field (khasra number) of a holding and its area.
+
+    Khasra lines are written beside a holding's owners but not one per owner. The line under a short rule in the
+    area columns is the holding's written total (``is_total``); its khasra cell is usually blank.
+    """
+
+    line_id: str
+    khewat_no: str = ""  # the holding it is written in (carried from the khewat column)
+    khasra_no: str = ""
+    area: LandArea = Field(default_factory=LandArea)
+    is_total: bool = False
+    # Server-owned flags, as on JamabandiRow (keys: khasra_no, area).
+    reconstructed_flags: list[str] = Field(default_factory=list)
+    illegible_fields: list[str] = Field(default_factory=list)
+    low_confidence_fields: list[str] = Field(default_factory=list)
+    cells: dict[str, CellBox] = Field(default_factory=dict)
+    # Client-owned.
+    verified_fields: list[str] = Field(default_factory=list)
+
+
 class JamabandiRecord(BaseModel):
     rows: list[JamabandiRow] = Field(default_factory=list)
     khasra_total: LandArea | None = None
+    khasra_lines: list[KhasraLine] = Field(default_factory=list)
 
 
 class AuditCheck(BaseModel):
@@ -111,6 +134,8 @@ class Document(BaseModel):
 class RowsUpdate(BaseModel):
     rows: list[JamabandiRow]
     khasra_total: LandArea | None = None
+    # None keeps the khasra lines already stored (a client that does not show them leaves them as read).
+    khasra_lines: list[KhasraLine] | None = None
     editor: str = Field(min_length=1)
 
 

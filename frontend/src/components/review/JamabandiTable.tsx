@@ -17,7 +17,8 @@ const COLUMNS: { key: Field["column"]; label: string }[] = [
 ];
 
 export default function JamabandiTable({ page, selectedId, onSelect }: Props) {
-  const rows = Array.from(new Set(page.fields.map((f) => f.row))).sort((a, b) => a - b);
+  const ownerFields = page.fields.filter((f) => !f.line); // khasra lines have their own table
+  const rows = Array.from(new Set(ownerFields.map((f) => f.row))).sort((a, b) => a - b);
 
   return (
     <div className="overflow-x-auto rounded-[12px] border border-line bg-surface">
@@ -34,7 +35,7 @@ export default function JamabandiTable({ page, selectedId, onSelect }: Props) {
         </thead>
         <tbody>
           {rows.map((rowNo) => {
-            const rowFields = page.fields.filter((f) => f.row === rowNo);
+            const rowFields = ownerFields.filter((f) => f.row === rowNo);
             const worst =
               rowFields.find((f) => f.flag === "illegible") ||
               rowFields.find((f) => f.flag === "math_error") ||

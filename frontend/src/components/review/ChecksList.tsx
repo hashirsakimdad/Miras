@@ -16,6 +16,15 @@ export default function ChecksList({ page }: Props) {
       value: `${page.checks.area.kanal}-${page.checks.area.marla}-${page.checks.area.sarsahi}`,
       ok: page.checks.areaOk,
     },
+    ...(page.checks.khasraSums
+      ? [
+          {
+            label: "Khasra areas match totals",
+            value: `${page.checks.khasraSums.pass}/${page.checks.khasraSums.total}`,
+            ok: page.checks.khasraSums.pass === page.checks.khasraSums.total,
+          },
+        ]
+      : []),
     {
       label: "Original pixels",
       value: `${(page.originalPixelRatio * 100).toFixed(1)}%`,

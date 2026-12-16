@@ -85,11 +85,22 @@ class OwnerTruth:
 
 
 @dataclass
+class KhasraTruth:
+    khewat_no: str  # the holding the line is written in
+    khasra_no: str  # "" on a total line
+    kanal: int
+    marla: int
+    is_total: bool
+    box: Box  # the line across the khasra and area columns
+
+
+@dataclass
 class RegisterPage:
     image: np.ndarray
     columns: dict[str, list[tuple[int, int]]]  # role -> x ranges (left, right)
     header_bottom: int
     truth: list[OwnerTruth] = field(default_factory=list)
+    khasra: list[KhasraTruth] = field(default_factory=list)
 
 
 @functools.lru_cache(maxsize=256)
@@ -204,10 +215,30 @@ def make_register_page(
     bottom_limit = height - px(50)
     size = px(rng.integers(22, 28))
     truth: list[OwnerTruth] = []
+    khasra_truth: list[KhasraTruth] = []
     holding = 0
     khewat_no = int(rng.integers(1, 400))
     khatooni_no = khewat_no + int(rng.integers(0, 30))
     khasra_no = int(rng.integers(50, 2500))
+    # Khasra numbers with their areas, on lines of their own (not one per owner). The area has two narrow parts,
+    # kanal on the right (read first) and marla on the left. Under most holdings' khasra lines the patwari rules the
+    # area column and writes the total below.
+    kl, kr = columns["khasra"][0]
+    (rl, rr), (ll, lr) = columns["area"]  # right part, then left part
+
+    def area_line(kmid: int, khewat: int, kanal: int, marla: int, khasra: str, total: bool) -> None:
+        boxes = []
+        if khasra:
+            kn = khasra.translate(URDU_DIGITS)
+            boxes.append(_write(draw, kr - px(6), kmid, kn, _fit(draw, kn, size - px(2), kr - kl - px(12))))
+        for (al, ar), value in (((rl, rr), kanal), ((ll, lr), marla)):
+            v = str(value).translate(URDU_DIGITS)
+            boxes.append(_write(draw, ar - px(5), kmid, v, _fit(draw, v, size - px(4), ar - al - px(10))))
+        y0 = min(b[1] for b in boxes)
+        y1 = max(b[1] + b[3] for b in boxes)
+        right = rr if total else kr
+        khasra_truth.append(KhasraTruth(str(khewat), khasra, kanal, marla, total, (ll, y0, right - ll, y1 - y0)))
+
     while y + line_h * 2 < bottom_limit:
         n_owners = int(rng.integers(1, 6))
         if y + line_h * n_owners > bottom_limit:
@@ -231,20 +262,31 @@ def make_register_page(
         cult = str(rng.choice(CULTIVATORS))
         cl, cr = columns["cultivator"][0]
         _write(draw, cr - px(6), mid, cult, _fit(draw, cult, size - px(2), cr - cl - px(12)))
-        # Khasra numbers with their areas, on lines of their own (not one per owner).
         ky = y
+        written: list[tuple[int, int]] = []
         for _ in range(int(rng.integers(1, n_owners + 2))):
-            if ky + line_h > bottom_limit:
+            if ky + line_h * (2.2 if written else 1) > bottom_limit:
                 break
-            kmid = ky + int(line_h * 0.45)
-            kl, kr = columns["khasra"][0]
-            kn = str(khasra_no).translate(URDU_DIGITS)
-            _write(draw, kr - px(6), kmid, kn, _fit(draw, kn, size - px(2), kr - kl - px(12)))
-            for (al, ar), value in zip(columns["area"][::-1], (rng.integers(0, 40), rng.integers(0, 20)), strict=True):
-                v = str(int(value)).translate(URDU_DIGITS)
-                _write(draw, ar - px(5), kmid, v, _fit(draw, v, size - px(4), ar - al - px(10)))
+            kanal, marla = int(rng.integers(0, 40)), int(rng.integers(0, 20))
+            area_line(ky + int(line_h * 0.45), khewat_no, kanal, marla, str(khasra_no), False)
+            written.append((kanal, marla))
             khasra_no += int(rng.integers(1, 9))
             ky += int(line_h * rng.uniform(0.7, 1.0))
+        if written and rng.random() < 0.7 and ky + line_h < bottom_limit:
+            rule_y = ky + int(line_h * 0.12)
+            draw.line(
+                [
+                    (ll + px(rng.integers(3, 8)), rule_y + px(rng.integers(-1, 2))),
+                    (rr - px(rng.integers(3, 8)), rule_y),
+                ],
+                fill=0,
+                width=max(1, px(rng.integers(1, 3))),
+            )
+            marlas = sum(20 * a + b for a, b in written)
+            ky += int(line_h * 0.3)
+            area_line(ky + int(line_h * 0.45), khewat_no, marlas // 20, marlas % 20, "", True)
+            ky += int(line_h * rng.uniform(0.8, 1.0))
+        khasra_bottom = ky
         for _ in range(n_owners):
             mid = y + line_h // 2
             room = owner_r - owner_l - px(14)
@@ -312,6 +354,7 @@ def make_register_page(
                 )
             )
             y += line_h + max(0, extra)
+        y = max(y, khasra_bottom)  # a holding with more khasra lines than owners is as tall as its khasra lines
         y += px(rng.integers(10, 30))  # a little space before the next holding
         holding += 1
         khewat_no += int(rng.integers(1, 4))
@@ -329,8 +372,8 @@ def make_register_page(
     page = _age(ink, rng, k)
     if tilt_deg is None:
         tilt_deg = float(rng.uniform(-1.2, 1.2))
-    page, truth = _tilt(page, truth, tilt_deg)
-    return RegisterPage(image=page, columns=columns, header_bottom=header_bottom, truth=truth)
+    page, truth, khasra_truth = _tilt(page, truth, tilt_deg, khasra_truth)
+    return RegisterPage(image=page, columns=columns, header_bottom=header_bottom, truth=truth, khasra=khasra_truth)
 
 
 def _smooth_noise(shape: tuple[int, int], base_res: int, octaves: int, rng: np.random.Generator) -> np.ndarray:
@@ -363,7 +406,9 @@ def _age(ink: np.ndarray, rng: np.random.Generator, k: float = 1.0) -> np.ndarra
     return out
 
 
-def _tilt(page: np.ndarray, truth: list[OwnerTruth], deg: float) -> tuple[np.ndarray, list[OwnerTruth]]:
+def _tilt(
+    page: np.ndarray, truth: list[OwnerTruth], deg: float, khasra: list[KhasraTruth] | None = None
+) -> tuple[np.ndarray, list[OwnerTruth], list[KhasraTruth]]:
     """A phone photo is rarely square to the page: rotate it, and the answer boxes with it."""
     h, w = page.shape[:2]
     m = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
@@ -389,7 +434,8 @@ def _tilt(page: np.ndarray, truth: list[OwnerTruth], deg: float) -> tuple[np.nda
         )
         for t in truth
     ]
-    return rotated, moved
+    lines = [KhasraTruth(**{**asdict(t), "box": move(t.box)}) for t in khasra or []]
+    return rotated, moved, lines
 
 
 def main() -> None:

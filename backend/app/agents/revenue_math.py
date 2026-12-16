@@ -10,7 +10,14 @@ import re
 from collections import defaultdict
 from fractions import Fraction
 
-from backend.app.schemas.document import ILLEGIBLE, AuditCheck, JamabandiRow, LandArea, TermNormalization
+from backend.app.schemas.document import (
+    ILLEGIBLE,
+    AuditCheck,
+    JamabandiRow,
+    KhasraLine,
+    LandArea,
+    TermNormalization,
+)
 
 MARLA_PER_KANAL = 20
 SARSAHI_PER_MARLA = 9
@@ -123,6 +130,112 @@ def check_khasra_total(rows: list[JamabandiRow], total: LandArea | None) -> Audi
         message=f"Sub-plots sum to {format_area(from_sarsahi(got))} but the Khasra total is "
         f"{format_area(total)} ({'over' if got > want else 'short'} by {format_area(diff)}).",
     )
+
+
+def _unread_area(line: KhasraLine) -> bool:
+    return "area" in line.illegible_fields and "area" not in line.verified_fields
+
+
+def check_khasra_lines(lines: list[KhasraLine]) -> tuple[list[AuditCheck], list[str]]:
+    """Khasra areas of a holding must add up to the total written under them (20 Marla = 1 Kanal, 9 Sarsahi = 1
+    Marla), and every area must be in normal form. Returns (checks, advisory notes).
+
+    A holding can carry several totals (one per khatooni): each total covers the lines since the one before it. A
+    holding with no written total (it may continue on the next page) gets a note, not a failed check.
+    """
+    if not lines:
+        return [], []
+    checks: list[AuditCheck] = []
+    notes: list[str] = []
+    bad = [
+        ln
+        for ln in lines
+        if not _unread_area(ln) and (ln.area.marla >= MARLA_PER_KANAL or ln.area.sarsahi >= SARSAHI_PER_MARLA)
+    ]
+    if bad:
+        details = "; ".join(
+            f"line {ln.line_id}: {format_area(ln.area)} should be {format_area(from_sarsahi(to_sarsahi(ln.area)))}"
+            for ln in bad
+        )
+        checks.append(
+            AuditCheck(
+                name="khasra_bounds",
+                status="fail",
+                row_ids=[ln.line_id for ln in bad],
+                message=f"Khasra area not normalized (20 Marla = 1 Kanal, 9 Sarsahi = 1 Marla): {details}",
+            )
+        )
+    else:
+        checks.append(
+            AuditCheck(name="khasra_bounds", status="pass", message="All khasra areas are in Kanal-Marla-Sarsahi form.")
+        )
+
+    holdings: dict[str, list[KhasraLine]] = defaultdict(list)
+    for ln in lines:
+        holdings[ln.khewat_no].append(ln)
+    for khewat, group in holdings.items():
+        name = f"Khewat {khewat}" if khewat else "Lines with no khewat number"
+        parts: list[KhasraLine] = []
+        for ln in group:
+            if not ln.is_total:
+                parts.append(ln)
+                continue
+            ids = [x.line_id for x in [*parts, ln]]
+            if not parts:
+                checks.append(
+                    AuditCheck(
+                        name="khasra_sum",
+                        status="incomplete",
+                        khewat_no=khewat or None,
+                        row_ids=ids,
+                        message=f"{name}: a total {format_area(ln.area)} with no khasra lines above it.",
+                    )
+                )
+            elif any(_unread_area(x) for x in [*parts, ln]):
+                checks.append(
+                    AuditCheck(
+                        name="khasra_sum",
+                        status="incomplete",
+                        khewat_no=khewat or None,
+                        row_ids=[x.line_id for x in [*parts, ln] if _unread_area(x)],
+                        message=f"{name}: some khasra areas are illegible and still need manual entry.",
+                    )
+                )
+            else:
+                got = sum(to_sarsahi(x.area) for x in parts)
+                want = to_sarsahi(ln.area)
+                if abs(got - want) <= AREA_TOLERANCE_SARSAHI:
+                    checks.append(
+                        AuditCheck(
+                            name="khasra_sum",
+                            status="pass",
+                            khewat_no=khewat or None,
+                            row_ids=ids,
+                            message=f"{name}: {len(parts)} khasra areas sum to the written total "
+                            f"{format_area(ln.area)}.",
+                        )
+                    )
+                else:
+                    diff = from_sarsahi(abs(got - want))
+                    checks.append(
+                        AuditCheck(
+                            name="khasra_sum",
+                            status="fail",
+                            khewat_no=khewat or None,
+                            row_ids=ids,
+                            message=f"{name}: khasra areas sum to {format_area(from_sarsahi(got))} but the written "
+                            f"total is {format_area(ln.area)} ({'over' if got > want else 'short'} by "
+                            f"{format_area(diff)}).",
+                        )
+                    )
+            parts = []
+        if parts:
+            total = from_sarsahi(sum(to_sarsahi(x.area) for x in parts if not _unread_area(x)))
+            notes.append(
+                f"{name}: no total written under its last {len(parts)} khasra line(s) (they add up to "
+                f"{format_area(total)}); check the next page."
+            )
+    return checks, notes
 
 
 def check_share_sums(rows: list[JamabandiRow]) -> list[AuditCheck]:
@@ -270,7 +383,9 @@ def find_terminology(rows: list[JamabandiRow]) -> list[TermNormalization]:
     return found
 
 
-def run_all_checks(rows: list[JamabandiRow], khasra_total: LandArea | None) -> list[AuditCheck]:
+def run_all_checks(
+    rows: list[JamabandiRow], khasra_total: LandArea | None, khasra_lines: list[KhasraLine] | None = None
+) -> list[AuditCheck]:
     if not rows:
         return [
             AuditCheck(name="rows_present", status="incomplete", message="No Jamabandi rows extracted or entered yet.")
@@ -281,6 +396,7 @@ def run_all_checks(rows: list[JamabandiRow], khasra_total: LandArea | None) -> l
         check_share_values(rows),
         *check_share_sums(rows),
         check_khasra_total(rows, khasra_total),
+        *check_khasra_lines(khasra_lines or [])[0],
     ]
 
 

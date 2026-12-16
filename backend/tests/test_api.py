@@ -122,3 +122,53 @@ def test_list_documents_newest_first(client: TestClient) -> None:
     a = upload_and_restore(client)["id"]
     b = upload_and_restore(client)["id"]
     assert [d["id"] for d in client.get("/api/documents").json()][:2] == [b, a]
+
+
+def test_khasra_lines_keep_server_flags_and_block_signoff(client: TestClient) -> None:
+    from backend.app.schemas.document import KhasraLine, LandArea
+
+    doc = upload_and_restore(client)
+    doc_id = doc["id"]
+    storage = client.app.state.storage
+    stored = storage.get_document(doc_id)
+    stored.record.khasra_lines = [
+        KhasraLine(line_id="k000", khewat_no="7", khasra_no="12", area=LandArea(kanal=4, marla=10)),
+        KhasraLine(
+            line_id="k001", khewat_no="7", khasra_no="13", area=LandArea(kanal=4), low_confidence_fields=["area"]
+        ),
+        KhasraLine(line_id="k002", khewat_no="7", area=LandArea(kanal=9, marla=10), is_total=True),
+    ]
+    storage.save_document(stored)
+
+    # A save without khasra_lines (a client that does not show them) keeps them.
+    rows = doc["record"]["rows"]
+    rows[1]["owner_details"] = "بشیر ولد علی"
+    rows[1]["verified_fields"] = ["owner_details"]
+    body = {"rows": rows, "khasra_total": {"kanal": 9, "marla": 0, "sarsahi": 0}, "editor": "Clerk A"}
+    doc = client.put(f"/api/documents/{doc_id}/rows", json=body).json()
+    assert [ln["line_id"] for ln in doc["record"]["khasra_lines"]] == ["k000", "k001", "k002"]
+
+    doc = client.post(f"/api/documents/{doc_id}/audit").json()
+    sums = [c for c in doc["audit"]["checks"] if c["name"] == "khasra_sum"]
+    assert sums[0]["status"] == "fail" and "short by 1K-0M-0S" in sums[0]["message"]
+
+    # The clerk corrects the area and tries to clear the server's flag: the flag stays, verification counts.
+    lines = doc["record"]["khasra_lines"]
+    lines[1]["area"] = {"kanal": 5, "marla": 0, "sarsahi": 0}
+    lines[1]["low_confidence_fields"] = []
+    doc = client.put(f"/api/documents/{doc_id}/rows", json={**body, "khasra_lines": lines}).json()
+    assert doc["record"]["khasra_lines"][1]["low_confidence_fields"] == ["area"]
+    doc = client.post(f"/api/documents/{doc_id}/audit").json()
+    assert doc["audit"]["status"] == "pass", doc["audit"]
+    res = client.post(f"/api/documents/{doc_id}/signoff", json={"clerk_name": "Clerk A"})
+    assert res.status_code == 409 and "Khasra line k001: verify area" in res.json()["detail"]
+
+    lines = doc["record"]["khasra_lines"]
+    lines[1]["verified_fields"] = ["area", "not_a_field"]
+    doc = client.put(f"/api/documents/{doc_id}/rows", json={**body, "khasra_lines": lines}).json()
+    assert doc["record"]["khasra_lines"][1]["verified_fields"] == ["area"]
+    client.post(f"/api/documents/{doc_id}/audit")
+    assert client.post(f"/api/documents/{doc_id}/signoff", json={"clerk_name": "Clerk A"}).status_code == 200
+    log = client.get(f"/api/documents/{doc_id}/audit-log").json()
+    edits = [e["details"].get("changed_khasra_lines") for e in log if e["action"] == "edit_rows"]
+    assert edits == [None, {"k001": ["area"]}, {}]  # the first save left the lines out
