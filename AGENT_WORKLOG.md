@@ -6,6 +6,27 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 ## Entry Template
 
 ```markdown
+### 2026-12-16 — ML / OCR (Claude Code) — Retrain the OCR on real handwriting only
+- **Status:** Code done; Kaggle run `hashirsakimdad/miras-real-ocr` started (results pending).
+- **Summary:** The owner ruled out synthetic training data (the old CRNN was fine-tuned on 30,000 synthetic
+  register cells and looked good on synthetic pages, not on real ones). Training now reads only real labelled
+  handwriting: UNHD, PUCIT-OHUL, **NUST-UHWR** (Kaggle `ameerhamzaqamar28/nust-uhwr-dataset`, ~10,600 lines,
+  official train/val/test split kept) and 78 form lines (`i191796majid/80cleanocrlines`). Left out: synthetic cells
+  (any manifest whose source starts with `synth`), the computer-rendered `urdoocr` lines, and
+  `radiclesinfo/english-urdu-multilingual-handwritten-ocr-dataset`, whose 2,997 Urdu lines are byte-identical copies
+  of NUST-UHWR (would leak test lines into training). Real single-digit sets (UHaT, PMU-UD) exist, but the owner
+  said not to compose numbers from them: whole real lines only.
+- **Against overfitting:** training from scratch, wider augmentation (width stretch, small rotation, cut-out
+  strips added to slant/pen/fading/stains/holes/noise), dropout 0.2 → 0.3, AdamW weight decay 1e-4 → 0.01, early
+  stopping (`--patience 8`), and every epoch logs `train_cer` on 1,000 un-augmented training lines next to
+  `val_cer`, so the overfit gap is visible. The Kaggle script also reads the old and new model on the same real
+  held-out writers (`compare.json`).
+- **Files:** `ml_pipeline/ocr/{dataset.py,train.py,kaggle_real_ocr.py,kaggle_ocr.ipynb}`,
+  `ml_pipeline/tests/test_ocr.py`. Branch `ml/real-data-ocr` (stacked on `feat/khasra-area`).
+- **Follow-ups:** download the new `ocr_crnn_best.pth` when the run ends and compare per dataset; the inpainting
+  model and the row-parser LLM stay paused until real data exists for them. NUST-UHWR's Kaggle copy has no stated
+  license: check before any commercial use.
+
 ### YYYY-MM-DD — <Agent Name> — <Short task title>
 - **Status:** Done | Partial | Blocked
 - **Summary:** What was done and why.

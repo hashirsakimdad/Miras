@@ -39,7 +39,7 @@ from ml_pipeline.ocr.model import CRNN, CRNNConfig, config_dict  # noqa: E402
 
 BEST_NAME = "ocr_crnn_best.pth"
 LAST_NAME = "ocr_last.pth"
-FIELDS = ["epoch", "lr", "train_loss", "val_loss", "val_cer", "val_wer", "seconds"]
+FIELDS = ["epoch", "lr", "train_loss", "train_cer", "val_loss", "val_cer", "val_wer", "seconds"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -63,6 +63,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "by name, so new ones (e.g. from register cells) get new output rows.",
     )
     p.add_argument("--seed", type=int, default=0)
+    # Against overfitting (a model that learns the training writers instead of reading handwriting):
+    p.add_argument("--dropout", type=float, default=0.3)
+    p.add_argument("--weight-decay", type=float, default=0.01, help="AdamW decoupled weight decay")
+    p.add_argument("--patience", type=int, default=8, help="Stop after this many epochs without a better val CER")
+    p.add_argument("--train-eval", type=int, default=1000, help="Training lines scored per epoch (overfit gap)")
     return p.parse_args(argv)
 
 
@@ -166,18 +171,24 @@ def main(argv: list[str] | None = None) -> None:
         init = torch.load(args.init_weights, map_location="cpu", weights_only=False)
         charset = Charset([*init["charset"], *charset.chars[1:]], number_order="reading")
         print(f"fine-tuning from {args.init_weights}; charset now {len(charset) - 1} characters", flush=True)
-    model: nn.Module = CRNN(CRNNConfig(num_classes=len(charset))).to(device)
+    model: nn.Module = CRNN(CRNNConfig(num_classes=len(charset), dropout=args.dropout)).to(device)
     if init is not None:
         load_matching(unwrap(model), charset, init)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    steps = args.epochs * max(len(train_dl), 1)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    steps = max(args.epochs * max(len(train_dl), 1), 20)  # OneCycle needs a few steps per phase
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=steps, pct_start=0.1)
     scaler = torch.amp.GradScaler(enabled=device == "cuda")
-    first_epoch, best_cer = 0, math.inf
+    first_epoch, best_cer, bad_epochs = 0, math.inf, 0
+    # The same training lines every epoch, read without augmentation: their CER next to the validation CER shows
+    # how far the model fits its training writers better than new ones.
+    train_eval_dl = DataLoader(
+        LineDataset(random.Random(2).sample(train_s, min(len(train_s), args.train_eval)), charset), **loader_kw
+    )
     if state:
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["optimizer"])
         first_epoch, best_cer = state["epoch"] + 1, state["best_cer"]
+        bad_epochs = state.get("bad_epochs", 0)
         # Rebuild the schedule for the (possibly longer) new run and fast-forward it, rather than
         # loading the old one, whose total step count would end the run early.
         with warnings.catch_warnings():
@@ -212,25 +223,46 @@ def main(argv: list[str] | None = None) -> None:
             sched.step()
             total, n = total + loss.item(), n + 1
         val = evaluate(model, val_dl, charset, device, ctc)
-        row = [epoch, sched.get_last_lr()[0], total / max(n, 1), val["loss"], val["cer"], val["wer"], time.time() - t0]
+        fit = evaluate(model, train_eval_dl, charset, device, ctc)
+        row = [
+            epoch,
+            sched.get_last_lr()[0],
+            total / max(n, 1),
+            fit["cer"],
+            val["loss"],
+            val["cer"],
+            val["wer"],
+            time.time() - t0,
+        ]
         with open(hist_path, "a", newline="") as fh:
             csv.writer(fh).writerow(row)
         print(
-            f"epoch {epoch}: train {row[2]:.3f} | val loss {val['loss']:.3f} CER {val['cer']:.3%} "
+            f"epoch {epoch}: train loss {row[2]:.3f} CER {fit['cer']:.3%} | val loss {val['loss']:.3f} "
+            f"CER {val['cer']:.3%} "
             f"WER {val['wer']:.3%} | {row[-1]:.0f}s",
             flush=True,
         )
         for pred, truth in val["examples"][:2]:
             print("   truth:", truth, "\n   pred: ", pred, flush=True)
         if val["cer"] < best_cer:
-            best_cer = val["cer"]
-            save(args.out_dir / BEST_NAME, model, charset, {"epoch": epoch, "val_cer": best_cer})
+            best_cer, bad_epochs = val["cer"], 0
+            save(
+                args.out_dir / BEST_NAME,
+                model,
+                charset,
+                {"epoch": epoch, "val_cer": best_cer, "train_cer": fit["cer"], "data": "real handwriting only"},
+            )
+        else:
+            bad_epochs += 1
         save(
             args.out_dir / LAST_NAME,
             model,
             charset,
-            {"optimizer": opt.state_dict(), "epoch": epoch, "best_cer": best_cer},
+            {"optimizer": opt.state_dict(), "epoch": epoch, "best_cer": best_cer, "bad_epochs": bad_epochs},
         )
+        if bad_epochs >= args.patience:
+            print(f"early stop: no better val CER for {bad_epochs} epochs (best {best_cer:.3%})", flush=True)
+            break
         if args.time_limit_hours and (time.time() - start) / 3600 > args.time_limit_hours - 1.2 * row[-1] / 3600:
             print("time limit near: saved ocr_last.pth, stopping (rerun with --resume auto)", flush=True)
             return
