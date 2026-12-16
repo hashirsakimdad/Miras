@@ -162,6 +162,22 @@ def find_nust_uhwr(root: Path | FileIndex) -> list[Sample]:
     return out
 
 
+def find_ouhdl(root: Path | FileIndex) -> list[Sample]:
+    """OUHD-L (CC BY 4.0): real pen-written lines, 311 writers; the line image the pen trace was drawn into."""
+    idx, out = _index(root), []
+    for split_file in idx.files(lambda n: n in ("train.csv", "val.csv", "test.csv")):
+        with open(split_file, encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            if not {"img", "line"} <= set(reader.fieldnames or []):
+                continue
+            for row in reader:
+                img = split_file.parent / row["img"].strip()
+                text = normalize_label(row.get("line", ""))
+                if text and img.name in idx.names(img.parent):
+                    out.append(Sample(img, text, "ouhdl", split_file.stem))  # published writer-separated split
+    return out
+
+
 def find_form_lines(root: Path | FileIndex) -> list[Sample]:
     idx, out = _index(root), []
     for csv_path in idx.files(lambda n: n.lower().endswith("labels.csv")):
@@ -204,7 +220,7 @@ def collect_samples(roots: Iterable[Path], cache: Path | None = None) -> list[Sa
         t0 = time.time()
         idx = FileIndex(Path(root))
         print(f"indexed {sum(map(len, idx.dirs.values()))} files under {root} in {time.time() - t0:.0f}s", flush=True)
-        for finder in (find_unhd, find_pucit, find_nust_uhwr, find_form_lines, find_manifests):
+        for finder in (find_unhd, find_pucit, find_nust_uhwr, find_ouhdl, find_form_lines, find_manifests):
             t0 = time.time()
             found = finder(idx)
             print(f"  {finder.__name__}: {len(found)} lines in {time.time() - t0:.0f}s", flush=True)

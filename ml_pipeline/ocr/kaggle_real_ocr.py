@@ -2,8 +2,9 @@
 
 The owner ruled out synthetic training data (2026-12-16): the old model was fine-tuned on 30,000 synthetic register
 cells and looked good on synthetic pages but not on real ones. This run uses only real labelled lines:
-UNHD, PUCIT-OHUL, NUST-UHWR (official split kept) and the 80 clean form lines. Computer-rendered font lines
-(urdoocr) and synthetic cells are left out by the dataset code itself.
+UNHD, PUCIT-OHUL, NUST-UHWR (official split kept), the 80 clean form lines and OUHD-L
+(2,403 pen-written lines from 311 writers, CC BY 4.0, fetched from Hugging Face at run time).
+Computer-rendered font lines (urdoocr) and synthetic cells are left out by the dataset code itself.
 
 Against overfitting: trained from scratch (the old weights already fit the synthetic cells), strong register-style
 augmentation, dropout 0.3, AdamW weight decay 0.01, one-cycle LR, early stopping on validation writers, and the
@@ -23,6 +24,8 @@ import sys
 
 REPO, BRANCH = "https://github.com/hashirsakimdad/Miras.git", "ml/real-data-ocr"
 OUT, CACHE = "/kaggle/working/ocr_real", "/tmp/samples.json"
+OUHDL = "https://huggingface.co/datasets/saad2002/ouhd-l-online-urdu-nastaliq-handwriting/resolve/main/ouhdl_v1.0_core.tar.gz"
+ROOTS = ["/kaggle/input", "/tmp/ouhdl"]
 
 
 def run(*cmd: str) -> None:
@@ -35,12 +38,19 @@ run("git", "clone", "-q", "--depth", "1", "-b", BRANCH, REPO, "/tmp/Miras")
 os.chdir("/tmp/Miras")
 sys.path.insert(0, "/tmp/Miras")
 os.makedirs(OUT, exist_ok=True)
+# OUHD-L: only the line images and the split files (the 23 kinematic plots per line are not needed).
+os.makedirs("/tmp/ouhdl", exist_ok=True)
+subprocess.run(
+    f"curl -sL {OUHDL} | tar -xzf - -C /tmp/ouhdl --wildcards '*/img/*' '*train.csv' '*val.csv' '*test.csv'",
+    shell=True,
+    check=True,
+)
 
 from collections import Counter  # noqa: E402
 
 from ml_pipeline.ocr.dataset import collect_samples, split_samples  # noqa: E402
 
-samples = collect_samples(["/kaggle/input"], cache=CACHE)
+samples = collect_samples(ROOTS, cache=CACHE)
 train_s, val_s, test_s = split_samples(samples)
 print("lines per dataset:", Counter(s.source for s in samples), flush=True)
 print("test lines per dataset:", Counter(s.source for s in test_s), flush=True)
@@ -51,7 +61,7 @@ run(
     "-m",
     "ml_pipeline.ocr.train",
     "--data-roots",
-    "/kaggle/input",
+    *ROOTS,
     "--sample-cache",
     CACHE,
     "--out-dir",
@@ -87,7 +97,7 @@ for name, weights in models.items():
         "--weights",
         weights,
         "--data-roots",
-        "/kaggle/input",
+        *ROOTS,
         "--sample-cache",
         CACHE,
         "--out",
