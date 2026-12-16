@@ -456,3 +456,16 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 - **Next:** finish the MathWriting download -> rerun `prepare_numbers` with `--mathwriting` (adds human number inks,
   incl. test) -> upload `data/real_ocr/numbers` as a private Kaggle dataset -> fine-tune run 2 on real lines +
   numbers -> compare with the old model on register cells (names must not get worse) -> switch if better.
+
+### 2026-12-17 (later): numbers data on Kaggle; fine-tune blocked by GPU quota
+
+- MathWriting download complete (3,096,141,721 bytes, gzip OK). `prepare_numbers`: only 286 human plain-number
+  inks (258 train / 25 val / 3 test, mostly single digits) + CVL 1,262 train / 6,698 test.
+- Joined Urdu numbers cut from 20,000 to **8,000** so they are about a quarter of training, not half: names must not
+  get worse, and only 26 `/` and 29 `-` shapes exist.
+- Private Kaggle dataset `hashirsakimdad/miras-real-numbers` (147 MB) uploaded and checked.
+- Added `ml_pipeline/ocr/kaggle_real_ocr_numbers.py` (commit `79014b9`): starts from run 2's weights
+  (`--init-weights`), 25 epochs, lr 3e-4, patience 6, same dropout/weight decay; compares new / run 2 / old.
+- `kaggle kernels push` refused: **weekly GPU quota of 30 h reached**. Kernel metadata (id
+  `hashirsakimdad/miras-real-ocr-numbers`; inputs = run 2's four datasets + `miras-real-numbers`; kernel sources
+  `miras-ocr-cells`, `miras-real-ocr-v2`) is ready to push when the quota resets, or the run can go to Colab.
