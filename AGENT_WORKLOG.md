@@ -469,3 +469,8 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 - `kaggle kernels push` refused: **weekly GPU quota of 30 h reached**. Kernel metadata (id
   `hashirsakimdad/miras-real-ocr-numbers`; inputs = run 2's four datasets + `miras-real-numbers`; kernel sources
   `miras-ocr-cells`, `miras-real-ocr-v2`) is ready to push when the quota resets, or the run can go to Colab.
+- Owner chose Colab. Added `ml_pipeline/ocr/colab_real_ocr_numbers.ipynb`: same job as the Kaggle script; data via
+  `kaggle datasets download`, run 2 and old weights via `kaggle kernels output --file-pattern` (checked locally:
+  MD5 matches `checkpoints/`), checkpoints on Drive `MyDrive/miras_ocr_numbers`, resumable. Token cell takes
+  `kaggle.json` or `access_token`. Local CPU smoke: init from run 2 copies 131/131 output rows (digits, `/`, `-`
+  already in its charset); run 2 reads CVL at ~93 % CER before fine-tuning.
