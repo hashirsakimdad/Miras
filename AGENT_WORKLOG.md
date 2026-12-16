@@ -439,3 +439,20 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   `prepare_numbers` -> upload as a private Kaggle dataset -> fine-tune run 2 (`checkpoints/ocr_crnn_real_v2.pth`) on
   real lines + numbers -> compare with the old model on register cells (names must not get worse) -> switch the app
   if better. Colab run still pending.
+
+### 2026-12-17: real handwritten numbers, resumed after the restart
+
+- Pushed `4179d10` and `9c1c41d`. Downloads: CVL eval (83 MB, zip checked) and UHaT (33 MB) complete.
+  MathWriting stands at 1.41 of 3.1 GB: `train/`, `valid/`, `symbols/` are all in; `test/` is not. The internet
+  connection dropped twice (DNS), then Claude Code stopped the retry job for low memory. Resume with
+  `curl -C - -o data/real_ocr/mathwriting_dl/mathwriting-2024.tgz https://storage.googleapis.com/mathwriting_data/mathwriting-2024.tgz`.
+- Added `ml_pipeline/ocr/join_digits.py` (+ 5 tests): UHaT train digits (white-on-black 28x28; each keeps its
+  written size, so ۰ stays a dot) laid out left to right with MathWriting's human `/` (26) and `-` (29) from
+  `symbols/`. Texts are register numbers, shares and areas from `synthesize_rows`, digits and `/ -` only.
+  Only the layout is made by the program. Source `uhat_joined`, split `train` only. UHaT test digits are not used.
+- Corrected `prepare_numbers` docstring: MathWriting `symbols/` are human single symbols, not program-made.
+- Built locally (git-ignored): `data/real_ocr/numbers/uhat_joined.ocr.csv` 20,000 rows (86 MB) and
+  `numbers.ocr.csv` with CVL only (1,262 train / 6,698 test). Full suite 90 passed; Ruff clean.
+- **Next:** finish the MathWriting download -> rerun `prepare_numbers` with `--mathwriting` (adds human number inks,
+  incl. test) -> upload `data/real_ocr/numbers` as a private Kaggle dataset -> fine-tune run 2 on real lines +
+  numbers -> compare with the old model on register cells (names must not get worse) -> switch if better.

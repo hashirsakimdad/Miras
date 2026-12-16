@@ -7,8 +7,9 @@ sets barely contain. Both sources below are real people's handwriting; neither i
   number in the file name ``<number>-<writer>-<n>.png``. ``cvl-strings-train.zip`` -> train,
   ``cvl-strings-eval.zip`` -> test.
 * **MathWriting** (Google, CC BY-NC-SA 4.0): pen-written inks. Only ``inkCreationMethod == human`` samples from
-  ``train/``, ``valid/`` and ``test/`` are used (``synthetic/`` and ``symbols/`` are glyphs stitched by a program and
-  are skipped), and only those whose label is a plain number: digits joined by ``/ - . :`` (e.g. ``1/4``, ``25.3``).
+  ``train/``, ``valid/`` and ``test/`` are used (``synthetic/`` is stitched together by a program and skipped;
+  ``symbols/`` holds single symbols, not numbers, and ``join_digits`` uses its ``/`` and ``-``), and only those
+  whose label is a plain number: digits joined by ``/ - . :`` (e.g. ``1/4``, ``25.3``).
   Stacked ``\\frac`` fractions are skipped: a left-to-right line reader cannot read one digit above another.
   Each ink is drawn into a grayscale image, as OUHD-L's pen traces are.
 
