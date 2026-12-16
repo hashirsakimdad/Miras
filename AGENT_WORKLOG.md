@@ -410,3 +410,11 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 - Best val CER 5.5 %. Test CER vs the old synthetic-tuned model, same held-out writers: NUST 6.1 % vs 10.2 %, PUCIT 7.4 % vs 9.3 %, UNHD 7.3 % vs 9.4 %, forms 4.5 % vs 8.8 %.
 - Overfit check: train CER 1.7 % vs val 5.5 % at the end; val CER flat after about epoch 40 while train kept falling, val loss up slightly from epoch 31. Mild, and the saved checkpoint is the best-val one.
 - Saved locally as `checkpoints/ocr_crnn_real_v1.pth` (not committed). Run 2 (with OUHD-L) and the Colab run are still going.
+
+### 2026-12-16: real-data OCR, Kaggle run 2 (with OUHD-L) finished
+
+- `hashirsakimdad/miras-real-ocr-v2`: same settings as run 1 (dropout 0.3, weight decay 0.01, 60 epochs) plus 2,403 OUHD-L pen-written lines. 22,669 train / 2,011 val / 3,144 test, writers kept apart. 60 epochs at about 245 s each, about 4 h 15 min in total; early stop never fired.
+- Best val CER 5.23 % (run 1: 5.54 %, but the val set now includes OUHD-L, so this is not a like-for-like comparison).
+- Same held-out test lines as run 1 (`compare.json`, new / run 1 / old synthetic-tuned): NUST 5.95 / 6.09 / 10.16 %, PUCIT 7.29 / 7.38 / 9.33 %, UNHD 8.04 / 7.30 / 9.37 %, forms (4 lines only) 3.64 / 4.47 / 8.85 %. Line-weighted over the four shared sets, both runs come to about 6.9 %, a tie. OUHD-L test: 4.59 % (old model 7.25 %).
+- Overfit check: train CER 1.75 % vs val 5.23 % at the end; val loss lowest at epoch 36 (0.259), 0.267 at the end. About the same as run 1.
+- Saved locally as `checkpoints/ocr_crnn_real_v2.pth` (not committed). The backend still loads the old `checkpoints/ocr_crnn_best.pth`; the switch waits for the Colab run, so all three can be compared at once.
