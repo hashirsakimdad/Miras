@@ -32,6 +32,30 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-16 — Backend & OCR (Claude Code) — Owner names written on two lines
+- **Status:** Done. Branch `feat/two-line-entries` (on top of `ml/register-ocr-chain`).
+- **Summary:** A long owner entry (name, parentage, qaum, sakin) is often written on two lines. The reader made
+  two rows of it, and when the lines touched it gave the OCR both lines as one image (read as a jumble).
+  - `owner_lines()` returns the owner column's lines and how neighbours are linked: `same` (cut out of one run of
+    touching ink, at the thinnest row: always one entry), `maybe` (no underline, small gap), or separate. A long
+    stroke near a cut, slanted or touching the letters, is an underline: separate owners.
+  - `maybe` lines are joined only when the words say so (`continues_entry`): the lower line starts with ولد, بنت,
+    زوجہ, بیوہ, قوم, سکنہ, دختران ... or the upper one ends on a relation word. The layout alone could not decide: on
+    the 2011 register an owner without an underline sits 2 px above the next owner, and underlines there are not
+    on every owner (they also mark changes). Without OCR text nothing is joined.
+  - Each line is read on its own and the text joined (`_join_lines`: weakest line's confidence, any damage).
+  - Page maker: `two_line_rate` (default 0.25); only names too long for one line in normal writing are wrapped,
+    broken before ولد/قوم/سکنہ like a patwari would; answer key has `owner_lines`. Scorer: `--weights` (read with
+    the CRNN, so words can join lines), owner cell must cover 75 % of the writing.
+- **Tests / Verification:** 5 new tests; full suite 169 passed; ruff clean. Two-line pages with OCR: normal size
+  (15) 215 rows for 209 owners, owners 99 % (without words: 225 rows, 94 %); phone size (10) 143 for 142, owner,
+  share, khewat, khatooni placement 100 %. One-line pages unchanged (99.6 %). Owner text through the app at phone
+  size: CER 10 % (two-line names included). Real pages: unchanged (2011 register 8 rows, with or without OCR).
+- **Known limits:** at normal size the OCR misreads some joining words, leaving a few names split (6 extra rows in
+  15 pages) and a few carried numbers misplaced. One synthetic page lost the owner/khatooni rule (only 26 % of it
+  drawn; the column finder needs 30 %), shifting its khewat/khatooni columns. The joining words are a list; a
+  patwari's own abbreviations would need adding from real pages.
+
 ### 2026-12-16 — Backend & OCR (Claude Code) — Register cells read end to end; phone-sized pages
 - **Status:** Done. Branch `ml/register-ocr-chain` (on top of `fix/real-register-columns`, PR #7).
 - **Summary:** New `ml_pipeline/evaluation/register_ocr_eval.py` scores the CRNN on synthetic register pages two

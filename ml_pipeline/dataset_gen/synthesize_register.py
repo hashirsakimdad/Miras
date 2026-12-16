@@ -63,6 +63,7 @@ TITLES = {
     "demand": "مطالبہ",
     "remarks": "کیفیت",
 }
+LINE_BREAK_WORDS = frozenset({"ولد", "بنت", "زوجہ", "بیوہ", "قوم", "سکنہ"})
 CULTIVATORS = ["مشترکہ مالکان", "خود کاشت", "مالکان"]
 
 
@@ -80,6 +81,7 @@ class OwnerTruth:
     khewat_box: Box  # where this holding's khewat number is written (on its first owner's line)
     khatooni_box: Box
     holding: int
+    owner_lines: int = 1  # a long name the patwari wrote on two lines is still one owner
 
 
 @dataclass
@@ -145,11 +147,16 @@ def _broken_rule(
 
 
 def make_register_page(
-    rng: np.random.Generator, seed: int = 0, tilt_deg: float | None = None, scale: float | None = None
+    rng: np.random.Generator,
+    seed: int = 0,
+    tilt_deg: float | None = None,
+    scale: float | None = None,
+    two_line_rate: float = 0.25,
 ) -> RegisterPage:
     """``scale``: page size against the 2011 register image (785 px wide). Left out, 2.0-2.5 (about 1,900 px wide,
     a scan at low resolution); a phone photo of a register page is about 5 (about 4,000 px). Text, rules and
-    spacing grow with it, so the same seed gives the same page at another resolution."""
+    spacing grow with it, so the same seed gives the same page at another resolution. ``two_line_rate``: share of
+    long owner entries written on two lines."""
     py = random.Random(seed)
     drawn = float(rng.uniform(2.0, 2.5))
     k = 1.0 if scale is None else scale / 2.25
@@ -240,15 +247,46 @@ def make_register_page(
             ky += int(line_h * rng.uniform(0.7, 1.0))
         for _ in range(n_owners):
             mid = y + line_h // 2
-            # A patwari does not write across a column rule: a name too long for the column even in small writing
-            # is drawn again (long entries written on two lines are not modelled yet).
             room = owner_r - owner_l - px(14)
-            for _try in range(20):
-                name, _ = _owner(py)
-                name_font = _fit(draw, name, size, room)
-                if _text_width(draw, name, name_font) <= room:
-                    break
-            owner_box = _write(draw, owner_r - px(6), mid, name, name_font)
+            name, _ = _owner(py)
+            lines, extra = 1, 0  # extra: height the second line adds to the entry
+            wraps = py.random() < two_line_rate
+            long_name = _text_width(draw, name, _font(size)) > room  # it would have to be written small
+            if wraps and long_name and len(name.split()) >= 4 and y + int(line_h * 1.8) + line_h < bottom_limit:
+                # A name too long for one line in the patwari's usual writing, written on two, the underline under
+                # the second (the real register does this with names that carry qaum and sakin). A patwari breaks
+                # the line before a part of the description (ولد, قوم, سکنہ ...), where the halves are most even;
+                # else at the most even word gap.
+                words = name.split()
+                breaks = [i for i in range(1, len(words)) if words[i] in LINE_BREAK_WORDS] or list(range(1, len(words)))
+                cut = min(
+                    breaks,
+                    key=lambda i: abs(
+                        _text_width(draw, " ".join(words[:i]), _font(size))
+                        - _text_width(draw, " ".join(words[i:]), _font(size))
+                    ),
+                )
+                halves = [" ".join(words[:cut]), " ".join(words[cut:])]
+                name_font = min((_fit(draw, half, size, room) for half in halves), key=lambda f: f.size)
+                first = _write(draw, owner_r - px(6), mid, halves[0], name_font)
+                mid2 = mid + int(first[3] * rng.uniform(0.85, 1.05))
+                second = _write(draw, owner_r - px(6), mid2, halves[1], name_font)
+                x0, y0 = min(first[0], second[0]), min(first[1], second[1])
+                x1 = max(first[0] + first[2], second[0] + second[2])
+                y1 = max(first[1] + first[3], second[1] + second[3])
+                owner_box = (x0, y0, x1 - x0, y1 - y0)
+                # The next entry starts as far below this one's second line as it would below a single line.
+                extra = mid2 - mid + px(4)
+                lines = 2  # the share is written beside the first line
+            else:
+                # A patwari does not write across a column rule: a name too long for the column even in small
+                # writing is drawn again.
+                for _try in range(20):
+                    name_font = _fit(draw, name, size, room)
+                    if _text_width(draw, name, name_font) <= room:
+                        break
+                    name, _ = _owner(py)
+                owner_box = _write(draw, owner_r - px(6), mid, name, name_font)
             share_text, _share_value = _share(py, "ascii" if py.random() < 0.5 else "urdu")
             sl, sr = share_cols[int(rng.integers(0, len(share_cols)))]
             share_box = _write(draw, sr - px(4), mid, share_text, _fit(draw, share_text, size - px(2), sr - sl - px(8)))
@@ -270,9 +308,10 @@ def make_register_page(
                     khewat_box=kw_box,
                     khatooni_box=kt_box,
                     holding=holding,
+                    owner_lines=lines,
                 )
             )
-            y += line_h
+            y += line_h + max(0, extra)
         y += px(rng.integers(10, 30))  # a little space before the next holding
         holding += 1
         khewat_no += int(rng.integers(1, 4))

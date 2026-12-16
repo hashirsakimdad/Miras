@@ -65,6 +65,8 @@ def score_page(page: RegisterPage, engine) -> dict[str, dict[str, list[float]]]:
                 "truth_box": engine.read(crop)[0] if crop.size else "",
                 "chain": "" if row is None else str(getattr(row, cell_name) or ""),
             }
+            if field == "owner_details" and t.owner_lines > 1:
+                del readings["truth_box"]  # the OCR reads one line; the app reads such a name a line at a time
             for mode, text in readings.items():
                 got, want = _same(text, truth)
                 out[f"{mode}/{field}"]["exact"].append(float(got == want))

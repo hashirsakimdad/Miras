@@ -40,6 +40,8 @@ REGISTER_OWNER_PX = 240  # owner column width on the pages the register limits w
 REGISTER_SHRINK_ABOVE = 1.4  # pages this much larger are laid out shrunk to that size
 EDGE_RULE_PX = 8  # a drifting column rule reaches this far into a column band
 MIN_GAP_PX = 3  # blank rows that set entries apart (fewer is a letter cut off its own line)
+TWO_LINE_GAP = 0.6  # lines of one entry sit closer than this many line heights
+TALL_LINE = 1.7  # a run this many single lines tall holds touching lines
 MAX_UNDERLINE_PX = 5  # thicker horizontal ink is a blot, not the line a patwari draws under a name
 
 
@@ -236,6 +238,20 @@ def detect_columns_and_skew(
     return [x for x, _ in out], best_t
 
 
+def _join_lines(cells: list[CellReading]) -> CellReading:
+    """One cell read as several lines: text joined in reading order, the weakest line's confidence, any damage."""
+    if len(cells) == 1:
+        return cells[0]
+    written = [c for c in cells if not c.blank]
+    return CellReading(
+        text=" ".join(c.text for c in written if c.text),
+        confidence=min((c.confidence for c in written), default=1.0),
+        blank=not written,
+        touches_damage=any(c.touches_damage for c in cells),
+        unrestored=any(c.unrestored for c in cells),
+    )
+
+
 def _move_box(box: CellBox, m: np.ndarray, shape: tuple[int, ...]) -> CellBox:
     """The axis-aligned box around ``box`` after the affine map ``m`` (2x3), kept on the page."""
     x0, y0, x1, y1 = box.x, box.y, box.x + box.w, box.y + box.h
@@ -311,20 +327,9 @@ def _without_edge_rules(band: np.ndarray, edge: int = EDGE_RULE_PX) -> np.ndarra
     return out
 
 
-def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> list[tuple[int, int]]:
-    """(top, bottom) of each entry written in one column band of a register body, top to bottom.
-
-    Real entries are not separated by ruled lines. Two things separate them: a blank gap, or the short underline a
-    patwari draws under each owner's name (the lines of Nastaʿlīq handwriting themselves often touch, so on the 2011
-    register the owner column had almost no blank rows). Underlines are found as horizontal runs over 40 % of the
-    band's width, used as separators and left out of the entries. Pieces much shorter than a written line (a row of
-    nuqtas, a loose stroke) are joined to the nearer neighbour instead of becoming entries of their own, and anything
-    under ``min_height`` px left after that is dropped. Positions are relative to the band.
-    """
-    ink = (band == 0).astype(np.uint8)
+def _find_underlines(ink: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The underline strokes in a column band (``ink``: 1 = ink) and the rows they are on (see ``split_text_lines``)."""
     h, w = ink.shape
-    if h == 0 or w == 0:
-        return []
     under = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(8, int(w * 0.4)), 1)))
     underline_rows = under.any(axis=1)
     # An underline is a thin stroke. A solid blot or stain can be just as wide: it is ink to keep inside an entry
@@ -340,6 +345,33 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
             if group.size > MAX_UNDERLINE_PX or solid:
                 underline_rows[group] = False
                 under[group] = 0
+    return under, underline_rows
+
+
+def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> list[tuple[int, int]]:
+    """(top, bottom) of each entry written in one column band of a register body, top to bottom.
+
+    Real entries are not separated by ruled lines. Two things separate them: a blank gap, or the short underline a
+    patwari draws under each owner's name (the lines of Nastaʿlīq handwriting themselves often touch, so on the 2011
+    register the owner column had almost no blank rows). Underlines are found as horizontal runs over 40 % of the
+    band's width, used as separators and left out of the entries. Pieces much shorter than a written line (a row of
+    nuqtas, a loose stroke) are joined to the nearer neighbour instead of becoming entries of their own, and anything
+    under ``min_height`` px left after that is dropped. Positions are relative to the band. For the owner column,
+    ``owner_lines`` also says which neighbouring lines may be one entry written on two lines.
+    """
+    ink = (band == 0).astype(np.uint8)
+    h, w = ink.shape
+    if h == 0 or w == 0:
+        return []
+    under, underline_rows = _find_underlines(ink)
+    return _split_runs(ink, under, underline_rows, min_ink_px, min_height)[0]
+
+
+def _split_runs(
+    ink: np.ndarray, under: np.ndarray, underline_rows: np.ndarray, min_ink_px: int, min_height: int
+) -> tuple[list[tuple[int, int]], np.ndarray]:
+    """``split_text_lines`` after the underlines are found: the runs, and the rows that are underlines."""
+    h, w = ink.shape
     profile = (ink & (1 - under)).sum(axis=1)
     sep = underline_rows | (profile < min_ink_px)
 
@@ -355,7 +387,7 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
         if profile[start:y].sum() >= max(min_ink_px * 3, 0.002 * w * (y - start)):
             runs.append([start, y])
     if not runs:
-        return []
+        return [], underline_rows
 
     while len(runs) > 1:
         heights = [b - a for a, b in runs]
@@ -396,7 +428,106 @@ def split_text_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4)
                 continue
             k += 1
     # A leftover sliver (the end of a rule, a speck of dirt) is not an entry, wherever it sits.
-    return [(a, b) for a, b in runs if b - a >= min_height]
+    return [(a, b) for a, b in runs if b - a >= min_height], underline_rows
+
+
+def _cut_touching_lines(run: tuple[int, int], profile: np.ndarray, single: float) -> list[tuple[int, int]]:
+    """``run`` cut into lines of about ``single`` height, each cut at the thinnest ink row near where the line
+    should end, top to bottom. A run shorter than ``TALL_LINE`` single lines is one line."""
+    top, bottom = run
+    if bottom - top < TALL_LINE * single:
+        return [run]
+    n = max(2, round((bottom - top) / single))
+    step = (bottom - top) / n
+    lo, hi = top + int(0.6 * step), top + int(1.4 * step)
+    cut = lo + int(np.argmin(profile[lo:hi])) if hi > lo else top + int(step)
+    return [(top, cut), *_cut_touching_lines((cut, bottom), profile, single)]
+
+
+def owner_lines(band: np.ndarray, min_ink_px: int = 2, min_height: int = 4) -> tuple[list[tuple[int, int]], list[str]]:
+    """The lines in an owner column band, top to bottom, and how each pair of neighbours is linked:
+
+    * ``"same"``: cut out of one run of touching ink, so one entry (read a line at a time, as the OCR reads lines);
+    * ``"maybe"``: no underline between them and a gap under ``TWO_LINE_GAP`` line heights; the words decide
+      (``continues_entry``): on the 2011 register an owner without an underline sat 2 px above the next owner;
+    * ``""``: separate entries.
+
+    A long entry (name, parentage, qaum, sakin) is often written on two lines.
+    """
+    ink = (band == 0).astype(np.uint8)
+    if ink.size == 0:
+        return [], []
+    under, underline_rows = _find_underlines(ink)
+    runs, underline_rows = _split_runs(ink, under, underline_rows, min_ink_px, min_height)
+    if not runs:
+        return [], []
+    # The lines of a long entry often touch (a descender meets the line below), and one run then holds two lines,
+    # which the OCR reads as a jumble of both. A run much taller than a single line is cut where its ink is thinnest
+    # near the middle.
+    single = float(np.median([b - a for a, b in runs]))
+    profile = (ink & (1 - under)).sum(axis=1)
+    lines: list[tuple[int, int]] = []
+    touching: set[int] = set()  # k: lines k and k + 1 were cut out of one run
+    for run in runs:
+        pieces = _cut_touching_lines(run, profile, single)
+        touching.update(range(len(lines), len(lines) + len(pieces) - 1))
+        lines += pieces
+    # A long horizontal stroke at a cut is an underline that was taken for writing where it touches the letters
+    # (too thick there to pass as an underline, or slanted): the lines on either side are different owners.
+    h, w = ink.shape
+    # The ink is thickened by 2 rows up and down first: a hand-drawn underline slants, and no single row holds it.
+    tall_ink = cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
+    wide = cv2.morphologyEx(
+        tall_ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(8, int(w * 0.4)), 1))
+    )
+    for k in list(touching):
+        cut, reach = lines[k][1], max(3, int(0.3 * single))  # it can sit on the tall letters of the line below
+        if wide[max(0, cut - reach) : min(h, cut + reach + 1)].any():
+            touching.discard(k)
+            underline_rows[cut] = True
+    links = [
+        "same"
+        if k in touching
+        else "maybe"
+        if not underline_rows[a[1] : b[0]].any() and b[0] - a[1] <= TWO_LINE_GAP * single
+        else ""
+        for k, (a, b) in enumerate(zip(lines[:-1], lines[1:], strict=True))
+    ]
+    return lines, links
+
+
+# Words that carry an owner's description on from one line to the next: a new owner's entry starts with a name,
+# never with these, and an entry does not end on a relation word.
+CONTINUATION_WORDS = frozenset(
+    {
+        "ولد",
+        "بنت",
+        "زوجہ",
+        "بیوہ",
+        "پسر",
+        "دختر",
+        "پسران",
+        "دختران",
+        "قوم",
+        "سکنہ",
+        "ساکن",
+        "موضع",
+        "دیہہ",
+        "ذات",
+        "ہذا",
+    }
+)
+RELATION_WORDS = frozenset(
+    {"ولد", "بنت", "زوجہ", "بیوہ", "پسر", "دختر", "پسران", "دختران", "قوم", "سکنہ", "ساکن", "موضع"}
+)
+
+
+def continues_entry(upper: str, lower: str) -> bool:
+    """Whether the ``lower`` line carries on the owner entry of the ``upper`` one, judged by its words."""
+    up, low = upper.split(), lower.split()
+    if not up or not low:
+        return False
+    return low[0] in CONTINUATION_WORDS or up[-1] in RELATION_WORDS
 
 
 def _drop_close(positions: list[int], min_gap: int = MIN_CELL_PX) -> list[int]:
@@ -685,12 +816,31 @@ class TableExtractor:
                 for a, b in split_text_lines(_without_edge_rules(work[body:, x0:x1]))
             ]
 
-        owners = entries(work_layout.owner)
-        if not owners:
+        # Owner entries: each line is read on its own (the OCR reads single lines); a line joins the entry above it
+        # when the layout allows it and its words carry that entry on (a long name written on two lines).
+        ox0, ox1 = work_layout.owner[0] + CELL_INSET_PX, work_layout.owner[1] - CELL_INSET_PX
+        if ox1 <= ox0:
             return None
+        spans, links = owner_lines(_without_edge_rules(work[body:, ox0:ox1]))
+        if not spans:
+            return None
+        line_boxes = [CellBox(x=ox0, y=body + a, w=ox1 - ox0, h=max(1, b - a)) for a, b in spans]
+        line_cells = [read(b) for b in line_boxes]
+        groups: list[list[int]] = [[0]]
+        for k in range(1, len(spans)):
+            link = links[k - 1]
+            if link == "same" or (link == "maybe" and continues_entry(line_cells[k - 1].text, line_cells[k].text)):
+                groups[-1].append(k)
+            else:
+                groups.append([k])
+        owners = []
+        for g in groups:
+            first, last = line_boxes[g[0]], line_boxes[g[-1]]
+            owners.append(CellBox(x=ox0, y=first.y, w=ox1 - ox0, h=last.y + last.h - first.y))
+        owner_cells = [_join_lines([line_cells[k] for k in g]) for g in groups]
         # A written number is not much shorter than a written line; the slanted end of an owner's underline running into
         # the khatooni column is a sliver, and taking it as a new number would end the carry-down early.
-        min_h = 0.25 * float(np.median([b.h for b in owners]))
+        min_h = 0.25 * float(np.median([b.h for b in line_boxes]))
         carried = {
             field: [(box, read(box)) for box in entries(band) if box.h >= min_h]
             for field, band in (("khewat_no", work_layout.khewat), ("khatooni_no", work_layout.khatooni))
@@ -708,7 +858,7 @@ class TableExtractor:
         for i, owner_box in enumerate(owners):
             row = JamabandiRow(row_id=f"r{i:03d}")
             raw_text: dict[str, str] = {}
-            self._fill(row, "owner_details", full(owner_box), read(owner_box), raw_text)
+            self._fill(row, "owner_details", full(owner_box), owner_cells[i], raw_text)
             if sx1 > sx0:
                 share_box = CellBox(x=sx0, y=owner_box.y, w=sx1 - sx0, h=owner_box.h)
                 y0, y1 = owner_box.y, owner_box.y + owner_box.h
