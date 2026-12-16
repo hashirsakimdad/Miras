@@ -32,6 +32,70 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-16 — Backend & OCR (Claude Code) — Real-register table reading, step 4: synthetic register pages
+- **Status:** Step 4 of 4 done. Branch `fix/real-register-columns`.
+- **Summary:** New `ml_pipeline/dataset_gen/synthesize_register.py` draws whole register pages in the real
+  Jamabandi layout (ruled header with titles; broken, faint, drifting column rules; no row rules; holdings of 1-5
+  underlined owners; khewat/khatooni once per holding; khasra and area on their own lines; aged paper, faded ink,
+  ±1.2° tilt) and saves the answer (fields and boxes per owner). New
+  `ml_pipeline/evaluation/register_reading_eval.py` scores `TableExtractor` on them by box position (no OCR needed).
+  The first run found 6 of 10 pages gave **no rows at all**; fixes in `ocr_service.py`:
+  - a tilted page is straightened before reading (the slant from `detect_columns_and_skew`) and cell boxes are
+    mapped back to the photo; a 1° tilt had moved the header rule ~30 px across the page so no pixel row matched;
+  - pieces of a drifting column rule inside a column band are removed before splitting entries
+    (`_without_edge_rules`), they had joined entries and made a carried khewat miss its holding;
+  - a carried number counts for an owner when its middle is inside the owner's entry (was: above the middle);
+  - letter tops/dots cut off by 1-2 near-blank rows join the line below when their ink is small (< 0.35× typical);
+  - `detect_columns` no longer crashes (NaN) on a column seen only through the sideways allowance.
+- **Tests / Verification:** 3 new tests (two generated pages scored, NaN case); full suite 160 passed; ruff clean.
+  30 unseen pages: owner rows 100 %, share 100 %, khewat 99.6 %, khatooni 99.6 %, 20/30 pages perfect,
+  502 rows for 491 owners (11 extra rows from split long names remain). The 45 real pages behave as before: only
+  the 2011 register takes the register path (8 rows).
+- **Next:** handwriting OCR (the generator gives labelled crops for it); reading khasra and area.
+
+### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 3: rows from a real layout
+- **Status:** Step 3 of 4 done. Branch `fix/real-register-columns`.
+- **Summary:** `TableExtractor.extract()` now tries the real register layout first, then the old ruled grid.
+  `match_register_columns()` names columns by the form's order of narrow and wide columns (right to left: khewat,
+  khatooni, owner = first wide column, narrow share columns, wide cultivator, khasra, area), with proportion checks
+  (each share column ≥ 0.2× owner, khasra ≥ 0.35× owner). One row per owner entry; share read beside it; khewat
+  and khatooni written once and carried down to the holding's owners. A share that does not parse is flagged
+  low-confidence instead of dropping the page. Header rules must cross 70 % of columns (rejects Shajra box grids).
+  Underlines must be thin and not solid ink on both sides (a blot is not a separator). Area is not put on owner
+  rows (it belongs to the khasra); the clerk enters the Khasra total at sign-off.
+- **Tests / Verification:** 7 new tests (column naming; three non-register shapes; synthetic register page with
+  carried khewat 3,3,3,5,5; blot on one owner → that owner ILLEGIBLE + amber, neighbours untouched; real page 8
+  rows). Full suite 157 passed; ruff clean. 45 real pages: only the 2011 register takes this path (8 rows, one per
+  underlined name, every field low-confidence); Shajra and all 41 Wikimedia pages: none.
+- **Known limits:** the CRNN OCR reads real handwriting as junk (trained on printed synthetic text), so every cell
+  goes to the clerk; khasra and area are located but not read; layout learned from one low-res image. The machine
+  had ~1.4 GB free memory (Chrome), which killed full-pipeline runs on large photos and made model tests flaky once.
+
+### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 2: header and entries
+- **Status:** Step 2 of 4 done. Branch `fix/real-register-columns`.
+- **Summary:** `find_header_bottom()` takes the lowest rule running across most column bands in the top 60 % of
+  the page. `split_text_lines()` splits one column of the body into entries at blank gaps **or underlines**: on
+  the real 2011 page the owner names touch with no blank rows, but each is underlined. Dots and loose strokes join
+  the nearer entry; slivers under 4 px are dropped. Still not wired into `TableExtractor` (needs step 3's column
+  order, otherwise owners would land in the wrong fields).
+- **Tests / Verification:** 4 new tests (gaps + underlines + nuqtas, empty band, header vs total line, real page:
+  header rule at y≈188 and 8 owner entries). Full suite 150 passed; ruff clean. Picture:
+  `data/validation/columns/rows_2011.png`.
+
+### 2026-12-15 — Backend & OCR (Claude Code) — Real-register table reading, step 1: broken column rules
+- **Status:** Step 1 of 4 done. Branch `fix/real-register-columns`.
+- **Why:** first real Jamabandi image (a 2011 *Register Haqdaran Zameen* cropped from YouTube thumbnails, plus a torn
+  pre-Partition Shajra sheet from Reddit; local only in `data/real/web_2026-12-15/`) gave 0 rows. Real registers
+  have faint column rules broken by handwriting, no row rules, and ~10 columns; the reader assumed a full grid of
+  unbroken lines and 5 columns. Pixel lock held on all pages.
+- **Summary:** `detect_columns()` in `ocr_service.py` finds column rules from short vertical pieces that line up
+  down the page (coverage ≥ 30 % of the height, gaps allowed), tries slants up to ±2° for tilted phone photos, and
+  places each rule by its own pixels. Not wired into `TableExtractor` yet; that comes with step 2 (rows from
+  handwriting gaps), then step 3 (real Punjab column order) and step 4 (synthetic pages in the real layout).
+- **Tests / Verification:** 6 new tests (broken rules, ±1.5° slant, text with no rules, same result as `detect_grid`
+  on a fully ruled table, real crop when present). Full suite 146 passed; ruff clean. On the real 2011 crop all 12
+  inner rules are found (old detector: frame only). Wikimedia non-table pages: 0–2 lines, photo edges only.
+
 ### 2026-12-14 — ML / Backend (Claude Code) — Auditor fix, real-photo run, Docker Compose + CI
 - **Status:** Done, except the Docker image build (not tested: Docker Desktop does not start on this machine).
 - **Summary:**
