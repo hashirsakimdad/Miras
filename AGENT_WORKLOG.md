@@ -32,6 +32,30 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-16 — Backend & OCR (Claude Code) — Register cells read end to end; phone-sized pages
+- **Status:** Done. Branch `ml/register-ocr-chain` (on top of `fix/real-register-columns`, PR #7).
+- **Summary:** New `ml_pipeline/evaluation/register_ocr_eval.py` scores the CRNN on synthetic register pages two
+  ways: reading the box where the text was written (OCR alone) and reading what the app put in each row (cells +
+  OCR). It showed the OCR itself is not the weak part for clear writing (clean names at ≥ 18 px font: 85-97 %
+  exact, < 1 % CER), and found faults in how cells were cut and how big pages were laid out:
+  - cells were cut tight to the ink: `CRNNEngine` now adds an 8 px white margin (khewat read "356" as "85");
+  - the share cell spanned all share columns and read the rules between them: now the one column with ink;
+  - column-rule pieces are erased from a copy before cutting cells (`_erase_column_rules`; the page is unchanged);
+  - short-entry filter 0.35 → 0.25 of an owner line (a 14 px khewat number was dropped);
+  - phone-sized pages (~4,000 px): the reader's pixel limits were tuned at ~1,900 px, so underlines, rule drift and
+    gaps were taken for writing. The page layout is now found on a copy shrunk so the owner column is ~240 px, and
+    cells are cut from the full page, so the OCR keeps every pixel.
+  `synthesize_register.py` got `scale` (5 ≈ phone photo), cached fonts and one-step fitting (101 s → 11 s a page),
+  float32 per-channel aging (942 → 361 MB), and redraws names too long for their column (they spilled over the rule).
+- **Tests / Verification:** 5 new tests; full suite 165 passed; ruff clean. Phone size (scale 5), 15 pages: 244 rows
+  for 241 owners, owner/share/khewat/khatooni placement 100 %. OCR through the app, 10 phone-size pages: share
+  96 % exact (CER 0.9 %), khewat 91 % (3 %), khatooni 85 % (5 %), owner names 51 % exact (CER 5.4 %; OCR alone
+  3.5 %). Small pages (30): placement 100/100/99.6/99.8 %. Real pages unchanged (only the 2011 register, 8 rows).
+- **Known limits:** synthetic pages are printed Nastaʿlīq, not patwari handwriting, so these numbers are an upper
+  bound for real registers; long entries written on two lines are not modelled. Drive C: was full (176 MB free),
+  which made model-saving tests fail at random; cleared the pytest temp folder (486 MB).
+- **Next:** real phone photos of register pages; two-line entries; reading khasra and area.
+
 ### 2026-12-16 — Backend & OCR (Claude Code) — Real-register table reading, step 4: synthetic register pages
 - **Status:** Step 4 of 4 done. Branch `fix/real-register-columns`.
 - **Summary:** New `ml_pipeline/dataset_gen/synthesize_register.py` draws whole register pages in the real
@@ -67,7 +91,8 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   carried khewat 3,3,3,5,5; blot on one owner → that owner ILLEGIBLE + amber, neighbours untouched; real page 8
   rows). Full suite 157 passed; ruff clean. 45 real pages: only the 2011 register takes this path (8 rows, one per
   underlined name, every field low-confidence); Shajra and all 41 Wikimedia pages: none.
-- **Known limits:** the CRNN OCR reads real handwriting as junk (trained on printed synthetic text), so every cell
+- **Known limits:** the CRNN OCR reads the 2011 crop as junk (corrected 2026-12-16: the CRNN *was* trained on handwriting,
+  UNHD + PUCIT + synthetic cells; the crop is a thumbnail with ~11 px writing, too small to read), so every cell
   goes to the clerk; khasra and area are located but not read; layout learned from one low-res image. The machine
   had ~1.4 GB free memory (Chrome), which killed full-pipeline runs on large photos and made model tests flaky once.
 

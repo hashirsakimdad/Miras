@@ -96,12 +96,13 @@ def main() -> None:
     parser.add_argument("--num-pages", type=int, default=30)
     parser.add_argument("--seed", type=int, default=1000)
     parser.add_argument("--out", type=Path, default=Path("data/validation/register_eval"))
+    parser.add_argument("--scale", type=float, default=None, help="page size factor; 5 is a phone photo")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     results = []
     for i in range(args.num_pages):
         seed = args.seed + i
-        page = make_register_page(np.random.default_rng(seed), seed=seed)
+        page = make_register_page(np.random.default_rng(seed), seed=seed, scale=args.scale)
         res = {"seed": seed, **score_page(page)}
         results.append(res)
         print(json.dumps(res))

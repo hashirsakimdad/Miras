@@ -21,6 +21,7 @@ scored without OCR (``ml_pipeline.evaluation.register_reading_eval``).
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import random
 from dataclasses import asdict, dataclass, field
@@ -89,17 +90,27 @@ class RegisterPage:
     truth: list[OwnerTruth] = field(default_factory=list)
 
 
+@functools.lru_cache(maxsize=256)
 def _font(size: int) -> ImageFont.FreeTypeFont:
+    # Cached: FreeType keeps its glyph cache per font object, and a new object for every measurement made a
+    # phone-sized page take over a minute.
     return ImageFont.truetype(str(FONT), size, layout_engine=ImageFont.Layout.RAQM)
 
 
+def _text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> int:
+    left, _, right, _ = draw.textbbox((0, 0), text, font=font, direction="rtl", language="ur")
+    return int(right - left)
+
+
 def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, max_w: int) -> ImageFont.FreeTypeFont:
-    while size > 12:
-        font = _font(size)
-        left, _, right, _ = draw.textbbox((0, 0), text, font=font, direction="rtl", language="ur")
-        if right - left <= max_w:
-            return font
-        size -= 2
+    """The largest font up to ``size`` (not under 12) in which ``text`` fits ``max_w``. Width grows with the size,
+    so one measurement gives the size to try; a few more steps down cover rounding."""
+    width = _text_width(draw, text, _font(size))
+    if width <= max_w:
+        return _font(size)
+    size = max(12, int(size * max_w / max(width, 1)))
+    while size > 12 and _text_width(draw, text, _font(size)) > max_w:
+        size -= 1
     return _font(size)
 
 
@@ -118,23 +129,37 @@ def _layout(rng: np.random.Generator, scale: float, n_shares: int) -> list[tuple
     return [(r, int(REAL_WIDTHS[r] * scale * rng.uniform(0.9, 1.1))) for r in roles]  # right to left
 
 
-def _broken_rule(ink: np.ndarray, x: int, y0: int, y1: int, rng: np.random.Generator, keep: float) -> None:
-    """A hand-ruled column line: pieces with gaps, drifting a pixel or two."""
+def _broken_rule(
+    ink: np.ndarray, x: int, y0: int, y1: int, rng: np.random.Generator, keep: float, k: float = 1.0
+) -> None:
+    """A hand-ruled column line: pieces with gaps, drifting a pixel or two (``k``: page size factor)."""
     y = y0
     drift = 0.0
     while y < y1:
-        run = int(rng.integers(15, 70))
+        run = int(rng.integers(15, 70) * k)
         drift = float(np.clip(drift + rng.normal(0, 0.6), -3, 3))
         if rng.random() < keep:
-            cv2.line(ink, (x + int(drift), y), (x + int(drift), min(y1, y + run)), 0, int(rng.integers(1, 3)))
+            x_at = x + int(drift * k)
+            cv2.line(ink, (x_at, y), (x_at, min(y1, y + run)), 0, max(1, int(rng.integers(1, 3) * k)))
         y += run
 
 
-def make_register_page(rng: np.random.Generator, seed: int = 0, tilt_deg: float | None = None) -> RegisterPage:
+def make_register_page(
+    rng: np.random.Generator, seed: int = 0, tilt_deg: float | None = None, scale: float | None = None
+) -> RegisterPage:
+    """``scale``: page size against the 2011 register image (785 px wide). Left out, 2.0-2.5 (about 1,900 px wide,
+    a scan at low resolution); a phone photo of a register page is about 5 (about 4,000 px). Text, rules and
+    spacing grow with it, so the same seed gives the same page at another resolution."""
     py = random.Random(seed)
-    scale = float(rng.uniform(2.0, 2.5))
+    drawn = float(rng.uniform(2.0, 2.5))
+    k = 1.0 if scale is None else scale / 2.25
+
+    def px(v: float) -> int:
+        return int(round(v * k))
+
+    scale = drawn if scale is None else scale
     cols = _layout(rng, scale, n_shares=int(rng.integers(2, 5)))
-    margin = int(rng.integers(30, 60))
+    margin = px(rng.integers(30, 60))
     width = margin * 2 + sum(w for _, w in cols)
     height = int(width * rng.uniform(0.62, 0.75))
 
@@ -148,29 +173,29 @@ def make_register_page(rng: np.random.Generator, seed: int = 0, tilt_deg: float 
 
     ink_img = Image.new("L", (width, height), 255)
     draw = ImageDraw.Draw(ink_img)
-    top = int(rng.integers(40, 90))
-    header_h = int(rng.integers(120, 170))
+    top = px(rng.integers(40, 90))
+    header_h = px(rng.integers(120, 170))
     header_bottom = top + header_h
-    title_font = _font(int(rng.integers(14, 18)))
+    title_font = _font(px(rng.integers(14, 18)))
     for i, (role, _) in enumerate(cols):
         left, right = bands[i]
         if role in ("share", "area") and i > 0 and cols[i - 1][0] == role:
             continue  # one title over a group of sub-columns
         _write(
             draw,
-            right - 4,
+            right - px(4),
             top + header_h // 2,
             TITLES[role],
-            _fit(draw, TITLES[role], title_font.size, right - left - 6),
+            _fit(draw, TITLES[role], title_font.size, right - left - px(6)),
         )
 
     # Body: holdings of owners, each owner on its own underlined line.
     owner_l, owner_r = columns["owner"][0]
     share_cols = columns["share"]
-    line_h = int(rng.integers(44, 58))
-    y = header_bottom + int(rng.integers(20, 35))
-    bottom_limit = height - 50
-    size = int(rng.integers(22, 28))
+    line_h = px(rng.integers(44, 58))
+    y = header_bottom + px(rng.integers(20, 35))
+    bottom_limit = height - px(50)
+    size = px(rng.integers(22, 28))
     truth: list[OwnerTruth] = []
     holding = 0
     khewat_no = int(rng.integers(1, 400))
@@ -184,21 +209,21 @@ def make_register_page(rng: np.random.Generator, seed: int = 0, tilt_deg: float 
         mid = y + line_h // 2
         kw_box = _write(
             draw,
-            columns["khewat"][0][1] - 4,
+            columns["khewat"][0][1] - px(4),
             mid,
             kw,
-            _fit(draw, kw, size - 2, columns["khewat"][0][1] - columns["khewat"][0][0] - 8),
+            _fit(draw, kw, size - px(2), columns["khewat"][0][1] - columns["khewat"][0][0] - px(8)),
         )
         kt_box = _write(
             draw,
-            columns["khatooni"][0][1] - 4,
+            columns["khatooni"][0][1] - px(4),
             mid,
             kt,
-            _fit(draw, kt, size - 2, columns["khatooni"][0][1] - columns["khatooni"][0][0] - 8),
+            _fit(draw, kt, size - px(2), columns["khatooni"][0][1] - columns["khatooni"][0][0] - px(8)),
         )
         cult = str(rng.choice(CULTIVATORS))
         cl, cr = columns["cultivator"][0]
-        _write(draw, cr - 6, mid, cult, _fit(draw, cult, size - 2, cr - cl - 12))
+        _write(draw, cr - px(6), mid, cult, _fit(draw, cult, size - px(2), cr - cl - px(12)))
         # Khasra numbers with their areas, on lines of their own (not one per owner).
         ky = y
         for _ in range(int(rng.integers(1, n_owners + 2))):
@@ -207,25 +232,32 @@ def make_register_page(rng: np.random.Generator, seed: int = 0, tilt_deg: float 
             kmid = ky + int(line_h * 0.45)
             kl, kr = columns["khasra"][0]
             kn = str(khasra_no).translate(URDU_DIGITS)
-            _write(draw, kr - 6, kmid, kn, _fit(draw, kn, size - 2, kr - kl - 12))
+            _write(draw, kr - px(6), kmid, kn, _fit(draw, kn, size - px(2), kr - kl - px(12)))
             for (al, ar), value in zip(columns["area"][::-1], (rng.integers(0, 40), rng.integers(0, 20)), strict=True):
                 v = str(int(value)).translate(URDU_DIGITS)
-                _write(draw, ar - 5, kmid, v, _fit(draw, v, size - 4, ar - al - 10))
+                _write(draw, ar - px(5), kmid, v, _fit(draw, v, size - px(4), ar - al - px(10)))
             khasra_no += int(rng.integers(1, 9))
             ky += int(line_h * rng.uniform(0.7, 1.0))
         for _ in range(n_owners):
             mid = y + line_h // 2
-            name, _ = _owner(py)
-            owner_box = _write(draw, owner_r - 6, mid, name, _fit(draw, name, size, owner_r - owner_l - 14))
+            # A patwari does not write across a column rule: a name too long for the column even in small writing
+            # is drawn again (long entries written on two lines are not modelled yet).
+            room = owner_r - owner_l - px(14)
+            for _try in range(20):
+                name, _ = _owner(py)
+                name_font = _fit(draw, name, size, room)
+                if _text_width(draw, name, name_font) <= room:
+                    break
+            owner_box = _write(draw, owner_r - px(6), mid, name, name_font)
             share_text, _share_value = _share(py, "ascii" if py.random() < 0.5 else "urdu")
             sl, sr = share_cols[int(rng.integers(0, len(share_cols)))]
-            share_box = _write(draw, sr - 4, mid, share_text, _fit(draw, share_text, size - 2, sr - sl - 8))
-            uy = owner_box[1] + owner_box[3] + int(rng.integers(2, 5))  # the patwari's underline
-            ux0 = owner_l + int(rng.integers(8, 40))
+            share_box = _write(draw, sr - px(4), mid, share_text, _fit(draw, share_text, size - px(2), sr - sl - px(8)))
+            uy = owner_box[1] + owner_box[3] + px(rng.integers(2, 5))  # the patwari's underline
+            ux0 = owner_l + px(rng.integers(8, 40))
             draw.line(
-                [(ux0, uy + int(rng.integers(-2, 3))), (owner_r - int(rng.integers(4, 12)), uy)],
+                [(ux0, uy + px(rng.integers(-2, 3))), (owner_r - px(rng.integers(4, 12)), uy)],
                 fill=0,
-                width=int(rng.integers(1, 3)),
+                width=max(1, px(rng.integers(1, 3))),
             )
             truth.append(
                 OwnerTruth(
@@ -241,7 +273,7 @@ def make_register_page(rng: np.random.Generator, seed: int = 0, tilt_deg: float 
                 )
             )
             y += line_h
-        y += int(rng.integers(10, 30))  # a little space before the next holding
+        y += px(rng.integers(10, 30))  # a little space before the next holding
         holding += 1
         khewat_no += int(rng.integers(1, 4))
         khatooni_no += int(rng.integers(1, 4))
@@ -249,32 +281,47 @@ def make_register_page(rng: np.random.Generator, seed: int = 0, tilt_deg: float 
 
     ink = np.array(ink_img)
     for yy in (top, top + int(header_h * 0.3), header_bottom):  # header rules run across the whole table
-        cv2.line(ink, (xs_rtl[-1], yy), (xs_rtl[0], yy), 0, int(rng.integers(1, 3)))
+        cv2.line(ink, (xs_rtl[-1], yy), (xs_rtl[0], yy), 0, max(1, px(rng.integers(1, 3))))
     keep = float(rng.uniform(0.55, 0.9))
     for x in xs_rtl:
-        cv2.line(ink, (x, top), (x, header_bottom), 0, 2)
-        _broken_rule(ink, x, header_bottom, height - 40, rng, keep)
+        cv2.line(ink, (x, top), (x, header_bottom), 0, max(2, px(2)))
+        _broken_rule(ink, x, header_bottom, height - px(40), rng, keep, k)
 
-    page = _age(ink, rng)
+    page = _age(ink, rng, k)
     if tilt_deg is None:
         tilt_deg = float(rng.uniform(-1.2, 1.2))
     page, truth = _tilt(page, truth, tilt_deg)
     return RegisterPage(image=page, columns=columns, header_bottom=header_bottom, truth=truth)
 
 
-def _age(ink: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Ink on aged paper: tinted, blotchy, grainy; ink faded in places."""
+def _smooth_noise(shape: tuple[int, int], base_res: int, octaves: int, rng: np.random.Generator) -> np.ndarray:
+    """``fractal_noise`` made at a quarter of the size and enlarged: it varies over hundreds of pixels, and at full
+    size a phone-sized page took over a minute and most of a gigabyte."""
+    h, w = shape
+    small = fractal_noise((max(8, h // 4), max(8, w // 4)), base_res, octaves, rng).astype(np.float32)
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def _age(ink: np.ndarray, rng: np.random.Generator, k: float = 1.0) -> np.ndarray:
+    """Ink on aged paper: tinted, blotchy, grainy; ink faded in places (``k``: page size factor, for the blur).
+
+    float32 throughout: a phone-sized page is 4,000 x 2,800 px, and float64 copies of it ran short of memory."""
     h, w = ink.shape
-    base = np.array([rng.uniform(150, 200), rng.uniform(185, 225), rng.uniform(205, 240)])
-    blotch = fractal_noise((h, w), int(rng.integers(2, 5)), 4, rng)
-    paper = base[None, None, :] * (1.0 + 0.10 * blotch[..., None]) + rng.normal(0, 3, (h, w, 1))
-    alpha = (255.0 - ink.astype(np.float64)) / 255.0
-    fade = fractal_noise((h, w), int(rng.integers(1, 4)), 3, rng)
-    alpha *= 1.0 - rng.uniform(0.2, 0.5) * np.clip((fade - np.quantile(fade, 0.6)) / 0.2, 0, 1)
-    alpha = cv2.GaussianBlur(alpha, (0, 0), float(rng.uniform(0.5, 1.0)))
-    ink_color = np.array([rng.uniform(20, 60), rng.uniform(20, 50), rng.uniform(20, 50)])
-    out = paper * (1 - alpha[..., None]) + ink_color[None, None, :] * alpha[..., None]
-    return np.clip(out, 0, 255).astype(np.uint8)
+    base = np.array([rng.uniform(150, 200), rng.uniform(185, 225), rng.uniform(205, 240)], np.float32)
+    shade = 1.0 + 0.10 * _smooth_noise((h, w), int(rng.integers(2, 5)), 4, rng)  # blotches, shared by the channels
+    grain = rng.standard_normal((h, w), dtype=np.float32) * 3.0
+    alpha = (255.0 - ink.astype(np.float32)) / 255.0
+    fade = _smooth_noise((h, w), int(rng.integers(1, 4)), 3, rng)
+    alpha *= 1.0 - np.float32(rng.uniform(0.2, 0.5)) * np.clip((fade - np.quantile(fade, 0.6)) / 0.2, 0, 1)
+    del fade
+    alpha = cv2.GaussianBlur(alpha, (0, 0), float(rng.uniform(0.5, 1.0)) * k)
+    ink_color = np.array([rng.uniform(20, 60), rng.uniform(20, 50), rng.uniform(20, 50)], np.float32)
+    out = np.empty((h, w, 3), np.uint8)
+    for c in range(3):  # one channel at a time keeps a phone-sized page under ~300 MB
+        channel = base[c] * shade + grain
+        channel += (ink_color[c] - channel) * alpha
+        out[..., c] = np.clip(channel, 0, 255)
+    return out
 
 
 def _tilt(page: np.ndarray, truth: list[OwnerTruth], deg: float) -> tuple[np.ndarray, list[OwnerTruth]]:

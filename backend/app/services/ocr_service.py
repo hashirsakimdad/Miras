@@ -35,6 +35,9 @@ STRAIGHTEN_MIN_SLANT = 0.003  # tilt (about 0.2 degrees) above which a register 
 CELL_INSET_PX = 3
 MIN_INK_RATIO = 0.004  # below this a cell is treated as blank
 MIN_DAMAGE_PX = 12  # ignore single-pixel slivers from the mask margin
+CRNN_MARGIN_PX = 8  # white paper put around a cell before the CRNN reads it
+REGISTER_OWNER_PX = 240  # owner column width on the pages the register limits were tuned on
+REGISTER_SHRINK_ABOVE = 1.4  # pages this much larger are laid out shrunk to that size
 EDGE_RULE_PX = 8  # a drifting column rule reaches this far into a column band
 MIN_GAP_PX = 3  # blank rows that set entries apart (fewer is a letter cut off its own line)
 MAX_UNDERLINE_PX = 5  # thicker horizontal ink is a blot, not the line a patwari draws under a name
@@ -90,7 +93,10 @@ class CRNNEngine:
         self._rec = CRNNRecognizer(weights, device=device)
 
     def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
-        return self._rec.read(cell_gray)
+        # Cells are cut tight to the ink; the recogniser was trained on lines with paper around the writing, and on
+        # synthetic register pages a clean "356" cut tight read as "85". A white margin fixes that.
+        pad = CRNN_MARGIN_PX
+        return self._rec.read(cv2.copyMakeBorder(cell_gray, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255))
 
 
 def make_ocr_engine(kind: str = "auto", crnn_weights: Path | None = None, device: str = "cpu") -> OCREngine:
@@ -264,6 +270,26 @@ def find_header_bottom(binary: np.ndarray, xs: list[int], max_fraction: float = 
         return 0
     groups = np.split(np.array(rules), np.flatnonzero(np.diff(rules) > 1) + 1)
     return int(groups[-1].max())
+
+
+def _erase_column_rules(binary: np.ndarray, xs: list[int], reach: int = EDGE_RULE_PX) -> np.ndarray:
+    """A copy of the page with the column rules' strokes removed, for cutting and reading cells.
+
+    Cells are cut a few pixels inside the rules, but a hand-ruled line drifts, and its pieces inside a cell were
+    read as letters (a share cell read as "| | 3/4"). Only strokes near a rule and taller than a letter go (the same
+    piece height as column detection: ``max(12, page height // 30)``). The page itself is not changed.
+    """
+    h, w = binary.shape
+    ink = (binary == 0).astype(np.uint8)
+    # odd height: OpenCV's opening with an even kernel leaves one row of the piece behind
+    tall = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(12, h // 30) | 1)))
+    near = np.zeros(w, bool)
+    for x in xs:
+        near[max(0, x - reach) : min(w, x + reach + 1)] = True
+    tall[:, ~near] = 0
+    out = binary.copy()
+    out[tall > 0] = 255
+    return out
 
 
 def _without_edge_rules(band: np.ndarray, edge: int = EDGE_RULE_PX) -> np.ndarray:
@@ -613,10 +639,40 @@ class TableExtractor:
         layout = match_register_columns(xs)
         if layout is None:
             return None
-        top = find_header_bottom(restored, xs)
+        # The page's layout (header, entries, underlines) is found at the size the limits here were tuned at: a
+        # register photographed whole by a phone is about twice that, and its underlines, rule drift and gaps were
+        # taken for writing. The owner column's width is the ruler. Cells are still cut from the full page, so the
+        # OCR reads every pixel the photo has.
+        f = (layout.owner[1] - layout.owner[0]) / REGISTER_OWNER_PX
+        if f > REGISTER_SHRINK_ABOVE:
+            size = (max(1, round(restored.shape[1] / f)), max(1, round(restored.shape[0] / f)))
+            work = np.where(cv2.resize(restored, size, interpolation=cv2.INTER_AREA) < 200, 0, 255).astype(np.uint8)
+            work_xs = detect_columns(work)
+            work_layout = match_register_columns(work_xs)
+            if work_layout is None:  # the layout did not survive shrinking: read at full size
+                f, work, work_xs, work_layout = 1.0, restored, xs, layout
+        else:
+            f, work, work_xs, work_layout = 1.0, restored, xs, layout
+        top = find_header_bottom(work, work_xs)
         if top == 0:
             return None  # every register form rules its header; a page without one is not this layout
         body = top + CELL_INSET_PX
+        # Cells are cut and read from copies without rule pieces (a cell holding only those is blank); damage flags
+        # still come from the mask, and the restored page itself is not changed.
+        work = _erase_column_rules(work, work_xs)
+        page = _erase_column_rules(restored, [round(x * f) for x in work_xs], reach=round(EDGE_RULE_PX * f))
+
+        def full(box: CellBox) -> CellBox:
+            if f == 1.0:
+                return box
+            hh, ww = restored.shape
+            x0, y0 = min(ww - 1, round(box.x * f)), min(hh - 1, round(box.y * f))
+            return CellBox(
+                x=x0, y=y0, w=max(1, min(ww - x0, round(box.w * f))), h=max(1, min(hh - y0, round(box.h * f)))
+            )
+
+        def read(box: CellBox) -> CellReading:
+            return self._read_cell(page, mask, unrestored, full(box))
 
         def entries(band: Band | None) -> list[CellBox]:
             if band is None:
@@ -626,33 +682,42 @@ class TableExtractor:
                 return []
             return [
                 CellBox(x=x0, y=body + a, w=x1 - x0, h=max(1, b - a))
-                for a, b in split_text_lines(_without_edge_rules(restored[body:, x0:x1]))
+                for a, b in split_text_lines(_without_edge_rules(work[body:, x0:x1]))
             ]
 
-        owners = entries(layout.owner)
+        owners = entries(work_layout.owner)
         if not owners:
             return None
         # A written number is not much shorter than a written line; the slanted end of an owner's underline running into
         # the khatooni column is a sliver, and taking it as a new number would end the carry-down early.
-        min_h = 0.35 * float(np.median([b.h for b in owners]))
+        min_h = 0.25 * float(np.median([b.h for b in owners]))
         carried = {
-            field: [(box, self._read_cell(restored, mask, unrestored, box)) for box in entries(band) if box.h >= min_h]
-            for field, band in (("khewat_no", layout.khewat), ("khatooni_no", layout.khatooni))
+            field: [(box, read(box)) for box in entries(band) if box.h >= min_h]
+            for field, band in (("khewat_no", work_layout.khewat), ("khatooni_no", work_layout.khatooni))
         }
-        sx0, sx1 = layout.share[0] + CELL_INSET_PX, layout.share[1] - CELL_INSET_PX
+        sx0, sx1 = work_layout.share[0] + CELL_INSET_PX, work_layout.share[1] - CELL_INSET_PX
+        # The share is written in one of the narrow share columns; reading all of them as one cell read the rules
+        # between them too. Each owner's share is read from the column with the most ink beside the owner.
+        share_cols = [
+            (a + CELL_INSET_PX, b - CELL_INSET_PX)
+            for a, b in zip(work_xs[:-1], work_xs[1:], strict=True)
+            if a >= work_layout.share[0] - 1 and b <= work_layout.share[1] + 1 and b - a > 2 * CELL_INSET_PX
+        ]
 
         rows: list[JamabandiRow] = []
-        texts: list[dict[str, str]] = []
         for i, owner_box in enumerate(owners):
             row = JamabandiRow(row_id=f"r{i:03d}")
             raw_text: dict[str, str] = {}
-            self._fill(
-                row, "owner_details", owner_box, self._read_cell(restored, mask, unrestored, owner_box), raw_text
-            )
+            self._fill(row, "owner_details", full(owner_box), read(owner_box), raw_text)
             if sx1 > sx0:
                 share_box = CellBox(x=sx0, y=owner_box.y, w=sx1 - sx0, h=owner_box.h)
-                share_cell = self._read_cell(restored, mask, unrestored, share_box)
-                self._fill(row, "share_fraction", share_box, share_cell, raw_text)
+                y0, y1 = owner_box.y, owner_box.y + owner_box.h
+                inked = [(int((work[y0:y1, a:b] == 0).sum()), a, b) for a, b in share_cols]
+                if len(inked) > 1 and max(inked)[0] > 0:
+                    _, a, b = max(inked)
+                    share_box = CellBox(x=a, y=owner_box.y, w=b - a, h=owner_box.h)
+                share_cell = read(share_box)
+                self._fill(row, "share_fraction", full(share_box), share_cell, raw_text)
                 # Real share columns hold more than the fraction (sub-shares, marks). What does not read as a share
                 # stays on the row for the clerk to check, instead of the whole page being thrown away.
                 if (
@@ -673,14 +738,13 @@ class TableExtractor:
                 ]
                 if above:
                     box, cell = above[-1]
-                    self._fill(row, field, box, cell, raw_text)
+                    self._fill(row, field, full(box), cell, raw_text)
             if self.row_parser is not None:
                 self.row_parser.apply(row, raw_text)
             rows.append(row)
-            texts.append(raw_text)
         if to_page is not None:
             for row in rows:
-                row.cells = {f: _move_box(b, to_page, restored.shape) for f, b in row.cells.items()}
+                row.cells = {f_: _move_box(b, to_page, restored.shape) for f_, b in row.cells.items()}
         log.info("Read %d owner entries from a register page (%d columns)", len(rows), len(xs) - 1)
         return JamabandiRecord(rows=rows)
 

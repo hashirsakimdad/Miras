@@ -207,10 +207,11 @@ class RegisterOCR:
 
     def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
         w = cell_gray.shape[1] + 6
-        if abs(w - 60) < 10:
+        if abs(w - 60) < 6:
             n, _ = cv2.connectedComponents((cell_gray < 128).astype(np.uint8))
             return str(n - 1), 0.95
-        best = min({80: "12", 300: "احمد ولد علی", 140: "1/2"}.items(), key=lambda kv: abs(kv[0] - w))
+        # a share is read from the one share column it is written in (70 px), not across both
+        best = min({80: "12", 300: "احمد ولد علی", 70: "1/2"}.items(), key=lambda kv: abs(kv[0] - w))
         return best[1], 0.95
 
 
@@ -294,3 +295,29 @@ def test_column_seen_only_through_the_wobble_allowance_does_not_crash() -> None:
     for y in range(0, 300, 2):  # a dotted, slightly jagged rule: no single pixel column holds a long piece
         page[y, 100 + (y // 2) % 3] = 0
     detect_columns(page)  # used to fail converting NaN to int
+
+
+def test_column_rule_pieces_are_erased_but_writing_near_them_stays() -> None:
+    from backend.app.services.ocr_service import _erase_column_rules
+
+    page = np.full((600, 300), 255, np.uint8)
+    page[:, 101:103] = 0  # a column rule, drifting a pixel
+    page[200:260, 98:100] = 0  # a broken piece of it, 3 px off
+    page[300:310, 120:140] = 0  # writing beside the rule
+    page[300:340, 200:203] = 0  # a tall letter stroke well away from any rule
+    out = _erase_column_rules(page, [102])
+    assert (out[:, 95:110] == 0).sum() == 0
+    assert (out[300:310, 120:140] == 0).all() and (out[300:340, 200:203] == 0).all()
+
+
+def test_phone_sized_register_page_reads_like_a_small_one() -> None:
+    """A page photographed whole by a phone (about twice the size the limits were tuned at) is laid out shrunk."""
+    from ml_pipeline.dataset_gen.synthesize_register import make_register_page
+    from ml_pipeline.evaluation.register_reading_eval import score_page
+
+    page = make_register_page(np.random.default_rng(7000), seed=7000, scale=4.5)
+    assert page.image.shape[1] > 3500
+    score = score_page(page)
+    n = score["owners"]
+    assert score["rows"] == n and score["owner"] == n and score["share"] == n
+    assert score["khewat"] >= n - 1 and score["khatooni"] >= n - 1
