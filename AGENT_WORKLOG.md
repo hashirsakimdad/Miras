@@ -474,3 +474,6 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   MD5 matches `checkpoints/`), checkpoints on Drive `MyDrive/miras_ocr_numbers`, resumable. Token cell takes
   `kaggle.json` or `access_token`. Local CPU smoke: init from run 2 copies 131/131 output rows (digits, `/`, `-`
   already in its charset); run 2 reads CVL at ~93 % CER before fine-tuning.
+- 2026-12-17 night: Colab notebook opened in the owner's Chrome, Drive connected, T4 attached; stopped at the Kaggle
+  token upload (owner must choose `C:\Users\hashi\.kaggle\access_token` themselves). Owner resumes in the morning:
+  reopen the notebook, Run all, upload the token. ~3 h total.
