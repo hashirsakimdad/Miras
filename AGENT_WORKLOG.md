@@ -403,3 +403,10 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 - **Files:** `AGENTS.md` (added), `AGENT_WORKLOG.md` (added), `.gitignore` (added), `README.md` (added)
 - **Tests / Verification:** N/A (documentation and setup only).
 - **Follow-ups:** Data & Vision Cleanup Agent to start Weeks 1–2: `synthesize_degradation.py`, `patch_slicer.py`, `preprocess.py`, `damage_mask.py`.
+
+### 2026-12-16: real-data OCR, Kaggle run 1 finished
+
+- `hashirsakimdad/miras-real-ocr`: 25,421 real lines (NUST-UHWR 10,601, PUCIT 7,401, UNHD 7,341, forms 78), no synthetic data, trained from scratch for 59 epochs (early stop never fired).
+- Best val CER 5.5 %. Test CER vs the old synthetic-tuned model, same held-out writers: NUST 6.1 % vs 10.2 %, PUCIT 7.4 % vs 9.3 %, UNHD 7.3 % vs 9.4 %, forms 4.5 % vs 8.8 %.
+- Overfit check: train CER 1.7 % vs val 5.5 % at the end; val CER flat after about epoch 40 while train kept falling, val loss up slightly from epoch 31. Mild, and the saved checkpoint is the best-val one.
+- Saved locally as `checkpoints/ocr_crnn_real_v1.pth` (not committed). Run 2 (with OUHD-L) and the Colab run are still going.
