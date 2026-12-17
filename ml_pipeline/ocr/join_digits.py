@@ -193,7 +193,13 @@ def build(uhat_zip: Path, mathwriting_tgz: Path, out: Path, count: int, seed: in
         target = dest / f"{i:06d}.png"
         cv2.imwrite(str(target), compose(text, digits, symbols, rng))
         rows.append(
-            {"image": str(target.relative_to(out)), "text": text, "source": SOURCE, "group": "train", "split": "train"}
+            {
+                "image": target.relative_to(out).as_posix(),
+                "text": text,
+                "source": SOURCE,
+                "group": "train",
+                "split": "train",
+            }
         )
     return rows
 

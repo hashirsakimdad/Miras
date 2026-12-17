@@ -93,7 +93,7 @@ def from_cvl(cvl_dir: Path, out: Path) -> list[dict[str, str]]:
                 target.write_bytes(z.read(member))
                 rows.append(
                     {
-                        "image": str(target.relative_to(out)),
+                        "image": target.relative_to(out).as_posix(),
                         "text": parts[0],
                         "source": "cvl_strings",
                         "group": parts[1],
@@ -126,7 +126,7 @@ def from_mathwriting(tgz: Path, out: Path) -> list[dict[str, str]]:
             cv2.imwrite(str(target), render_ink(traces))
             rows.append(
                 {
-                    "image": str(target.relative_to(out)),
+                    "image": target.relative_to(out).as_posix(),
                     "text": text,
                     "source": "mathwriting",
                     "group": Path(member.name).stem,

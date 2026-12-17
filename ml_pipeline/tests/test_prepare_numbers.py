@@ -83,3 +83,19 @@ def test_cvl_and_manifest_split_reach_training(tmp_path: Path) -> None:
     train, val, test = split_samples(collect_samples([out]))
     assert len(train) == 1 and len(test) == 1 and not val
     assert {s.source for s in train + test} == {"cvl_strings"}
+
+
+def test_manifest_paths_work_across_windows_and_linux(tmp_path: Path) -> None:
+    from ml_pipeline.ocr.dataset import find_manifests
+
+    (tmp_path / "cvl" / "train").mkdir(parents=True)
+    cv2.imwrite(str(tmp_path / "cvl" / "train" / "a.png"), np.full((40, 120), 255, np.uint8))
+    cv2.imwrite(str(tmp_path / "cvl" / "train" / "b.png"), np.full((40, 120), 255, np.uint8))
+    with open(tmp_path / "numbers.ocr.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=["image", "text", "source", "group", "split"])
+        w.writeheader()
+        w.writerow(
+            {"image": "cvl\\train\\a.png", "text": "12", "source": "cvl_strings", "group": "1", "split": "train"}
+        )
+        w.writerow({"image": "cvl/train/b.png", "text": "34", "source": "cvl_strings", "group": "1", "split": "train"})
+    assert sorted(s.text for s in find_manifests(tmp_path)) == ["12", "34"]

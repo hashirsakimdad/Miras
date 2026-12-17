@@ -101,6 +101,7 @@ def test_build_manifest_is_train_only_and_reaches_training(tmp_path: Path) -> No
     out = tmp_path / "numbers"
     rows = build(tmp_path / "data.zip", tmp_path / "mw.tgz", out, count=12, seed=3)
     assert len(rows) == 12 and {r["split"] for r in rows} == {"train"} and {r["source"] for r in rows} == {SOURCE}
+    assert all("\\" not in r["image"] and r["image"].startswith("uhat_joined/train/") for r in rows)
     with open(out / "uhat_joined.ocr.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=["image", "text", "source", "group", "split"])
         w.writeheader()

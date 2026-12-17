@@ -10,5 +10,9 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.per-file-ignores]
+# Colab notebooks clone the repo with shell lines before importing from it.
+"*.ipynb" = ["E402", "E501", "E702", "B007"]
+
 [tool.pytest.ini_options]
 testpaths = ["ml_pipeline/tests", "backend/tests"]

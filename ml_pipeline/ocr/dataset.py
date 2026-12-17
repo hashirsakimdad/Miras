@@ -200,7 +200,7 @@ def find_manifests(root: Path | FileIndex) -> list[Sample]:
     for csv_path in idx.files(lambda n: n.endswith(".ocr.csv")):
         with open(csv_path, encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
-                img = (csv_path.parent / row["image"]).resolve()
+                img = (csv_path.parent / row["image"].replace("\\", "/")).resolve()  # manifests made on Windows
                 text = normalize_label(row.get("text", ""))
                 source = (row.get("source") or "manifest").strip()
                 if source.lower().startswith("synth"):
