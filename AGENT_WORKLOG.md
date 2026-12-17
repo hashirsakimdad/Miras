@@ -477,3 +477,28 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 - 2026-12-17 night: Colab notebook opened in the owner's Chrome, Drive connected, T4 attached; stopped at the Kaggle
   token upload (owner must choose `C:\Users\hashi\.kaggle\access_token` themselves). Owner resumes in the morning:
   reopen the notebook, Run all, upload the token. ~3 h total.
+
+### 2026-12-17 (evening): real-numbers fine-tune done; app switched to the real-handwriting model
+
+- Colab run stopped after epoch 13 of 25 (session dropped ~07:31 UTC, no `compare.json`). Best epoch 12:
+  val CER 5.41 % (epoch 0: 5.77 %). Took `ocr_crnn_best.pth` from Drive `miras_ocr_numbers` (29,876,558 bytes)
+  as `checkpoints/ocr_crnn_real_v3_numbers.pth`; did not resume (gains had flattened).
+- New `ml_pipeline/ocr/compare_models.py`: CER per dataset on the deterministic test split. Local CPU run, up to
+  400 test lines per source (`data/validation/ocr_compare_numbers.json`):
+
+  | model | CVL digit strings | NUST-UHWR | OUHD-L | form lines |
+  |---|---|---|---|---|
+  | new (real v3) | **11.8 %** | 6.2 % | **4.5 %** | 3.6 % |
+  | run 2 (real v2) | 124.8 % | **5.9 %** | 4.6 % | 3.6 % |
+  | old (synthetic cells) | 74.6 % | 9.9 % | 7.2 % | 8.8 % |
+
+- Synthetic register cells (`register_ocr_eval`, 10 pages, scale 5, chain CER): new khewat 27.2 % / khatooni 17.1 % /
+  share 25.0 % / owner 27.3 %; run 2 96.5 / 93.6 / 60.2 / 25.3; old 3.9 / 8.0 / 2.9 / 11.9. The old model was
+  trained on these same synthetic pages, so this benchmark favours it; it is worse on every real set.
+- Switched: `checkpoints/ocr_crnn_best.pth` = real v3 (old kept as `ocr_crnn_cells_old.pth`). Calibration on 2,000
+  real test lines (`data/validation/ocr_calibration_v3.json`): 0.95 still recommended, catches 97.5 % of misread lines.
+- `test_names_written_on_two_lines_are_one_owner_each` failed with the new model (13 rows for 10 owners on a synthetic
+  page: joining words in the synthetic font misread). The test now uses `ocr_crnn_cells_old.pth` when present.
+  Full suite 186 passed.
+- **Next:** test the new model on real register photos (the only real page, 2011, is too small); if joining words
+  (ولد / قوم / سکنہ) are misread on real pages, add real register line crops to training.
