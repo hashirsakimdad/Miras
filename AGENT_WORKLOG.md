@@ -403,3 +403,77 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 - **Files:** `AGENTS.md` (added), `AGENT_WORKLOG.md` (added), `.gitignore` (added), `README.md` (added)
 - **Tests / Verification:** N/A (documentation and setup only).
 - **Follow-ups:** Data & Vision Cleanup Agent to start Weeks 1–2: `synthesize_degradation.py`, `patch_slicer.py`, `preprocess.py`, `damage_mask.py`.
+
+### 2026-12-16: real-data OCR, Kaggle run 1 finished
+
+- `hashirsakimdad/miras-real-ocr`: 25,421 real lines (NUST-UHWR 10,601, PUCIT 7,401, UNHD 7,341, forms 78), no synthetic data, trained from scratch for 59 epochs (early stop never fired).
+- Best val CER 5.5 %. Test CER vs the old synthetic-tuned model, same held-out writers: NUST 6.1 % vs 10.2 %, PUCIT 7.4 % vs 9.3 %, UNHD 7.3 % vs 9.4 %, forms 4.5 % vs 8.8 %.
+- Overfit check: train CER 1.7 % vs val 5.5 % at the end; val CER flat after about epoch 40 while train kept falling, val loss up slightly from epoch 31. Mild, and the saved checkpoint is the best-val one.
+- Saved locally as `checkpoints/ocr_crnn_real_v1.pth` (not committed). Run 2 (with OUHD-L) and the Colab run are still going.
+
+### 2026-12-16: real-data OCR, Kaggle run 2 (with OUHD-L) finished
+
+- `hashirsakimdad/miras-real-ocr-v2`: same settings as run 1 (dropout 0.3, weight decay 0.01, 60 epochs) plus 2,403 OUHD-L pen-written lines. 22,669 train / 2,011 val / 3,144 test, writers kept apart. 60 epochs at about 245 s each, about 4 h 15 min in total; early stop never fired.
+- Best val CER 5.23 % (run 1: 5.54 %, but the val set now includes OUHD-L, so this is not a like-for-like comparison).
+- Same held-out test lines as run 1 (`compare.json`, new / run 1 / old synthetic-tuned): NUST 5.95 / 6.09 / 10.16 %, PUCIT 7.29 / 7.38 / 9.33 %, UNHD 8.04 / 7.30 / 9.37 %, forms (4 lines only) 3.64 / 4.47 / 8.85 %. Line-weighted over the four shared sets, both runs come to about 6.9 %, a tie. OUHD-L test: 4.59 % (old model 7.25 %).
+- Overfit check: train CER 1.75 % vs val 5.23 % at the end; val loss lowest at epoch 36 (0.259), 0.267 at the end. About the same as run 1.
+- Saved locally as `checkpoints/ocr_crnn_real_v2.pth` (not committed). The backend still loads the old `checkpoints/ocr_crnn_best.pth`; the switch waits for the Colab run, so all three can be compared at once.
+
+### 2026-12-16 (evening): real handwritten numbers for register cells, in progress (paused for a restart)
+
+- **Why:** on synthetic register pages (test only), run 2 reads names at 32 % CER and khewat/khatooni numbers at
+  96-99 % CER; the old cell-tuned model reads numbers at 3-5 %. Real Urdu line sets have almost no numbers, so the
+  app stays on `checkpoints/ocr_crnn_best.pth` until a real-data model can read numbers.
+- **Done:** `ml_pipeline/ocr/prepare_numbers.py` (commit `4179d10`): CVL digit strings (CC BY-NC 4.0) and MathWriting
+  human inks with plain-number labels (CC BY-NC-SA 4.0) -> line images + `numbers.ocr.csv`; manifests may carry a
+  `split` column. Tests pass. Push failed (network busy); push again.
+- **Rejected:** UFPR "numeral strings" (built from NIST digits: synthetic); ORAND-CAR (by request only, not asked).
+- **Owner decision (2026-12-16):** real single Urdu digits (UHaT, PMU-UD) may be placed side by side to build numbers.
+  The "/" and "-" come from MathWriting's real human symbols. Built numbers are for training only; numbers are tested
+  on whole real strings (CVL eval, MathWriting test).
+- **Downloads (all under git-ignored `data/real_ocr/`; resume with `curl -C -`):**
+  - `cvl_strings/cvl-strings-train.zip` complete; `cvl-strings-eval.zip` (83 MB, Zenodo 1492173) partial.
+  - `mathwriting_dl/mathwriting-2024.tgz` (2.9 GB, storage.googleapis.com/mathwriting_data/) partial.
+  - `uhat/data.zip` (33 MB, Zenodo 3670611, CC BY 4.0) partial. PMU-UD (UCI 469, CC BY 4.0) not yet found.
+- **Next:** finish downloads -> write the digit-joining step (UHaT digits + MathWriting `/`, `-`) with tests -> run
+  `prepare_numbers` -> upload as a private Kaggle dataset -> fine-tune run 2 (`checkpoints/ocr_crnn_real_v2.pth`) on
+  real lines + numbers -> compare with the old model on register cells (names must not get worse) -> switch the app
+  if better. Colab run still pending.
+
+### 2026-12-17: real handwritten numbers, resumed after the restart
+
+- Pushed `4179d10` and `9c1c41d`. Downloads: CVL eval (83 MB, zip checked) and UHaT (33 MB) complete.
+  MathWriting stands at 1.41 of 3.1 GB: `train/`, `valid/`, `symbols/` are all in; `test/` is not. The internet
+  connection dropped twice (DNS), then Claude Code stopped the retry job for low memory. Resume with
+  `curl -C - -o data/real_ocr/mathwriting_dl/mathwriting-2024.tgz https://storage.googleapis.com/mathwriting_data/mathwriting-2024.tgz`.
+- Added `ml_pipeline/ocr/join_digits.py` (+ 5 tests): UHaT train digits (white-on-black 28x28; each keeps its
+  written size, so ۰ stays a dot) laid out left to right with MathWriting's human `/` (26) and `-` (29) from
+  `symbols/`. Texts are register numbers, shares and areas from `synthesize_rows`, digits and `/ -` only.
+  Only the layout is made by the program. Source `uhat_joined`, split `train` only. UHaT test digits are not used.
+- Corrected `prepare_numbers` docstring: MathWriting `symbols/` are human single symbols, not program-made.
+- Built locally (git-ignored): `data/real_ocr/numbers/uhat_joined.ocr.csv` 20,000 rows (86 MB) and
+  `numbers.ocr.csv` with CVL only (1,262 train / 6,698 test). Full suite 90 passed; Ruff clean.
+- **Next:** finish the MathWriting download -> rerun `prepare_numbers` with `--mathwriting` (adds human number inks,
+  incl. test) -> upload `data/real_ocr/numbers` as a private Kaggle dataset -> fine-tune run 2 on real lines +
+  numbers -> compare with the old model on register cells (names must not get worse) -> switch if better.
+
+### 2026-12-17 (later): numbers data on Kaggle; fine-tune blocked by GPU quota
+
+- MathWriting download complete (3,096,141,721 bytes, gzip OK). `prepare_numbers`: only 286 human plain-number
+  inks (258 train / 25 val / 3 test, mostly single digits) + CVL 1,262 train / 6,698 test.
+- Joined Urdu numbers cut from 20,000 to **8,000** so they are about a quarter of training, not half: names must not
+  get worse, and only 26 `/` and 29 `-` shapes exist.
+- Private Kaggle dataset `hashirsakimdad/miras-real-numbers` (147 MB) uploaded and checked.
+- Added `ml_pipeline/ocr/kaggle_real_ocr_numbers.py` (commit `79014b9`): starts from run 2's weights
+  (`--init-weights`), 25 epochs, lr 3e-4, patience 6, same dropout/weight decay; compares new / run 2 / old.
+- `kaggle kernels push` refused: **weekly GPU quota of 30 h reached**. Kernel metadata (id
+  `hashirsakimdad/miras-real-ocr-numbers`; inputs = run 2's four datasets + `miras-real-numbers`; kernel sources
+  `miras-ocr-cells`, `miras-real-ocr-v2`) is ready to push when the quota resets, or the run can go to Colab.
+- Owner chose Colab. Added `ml_pipeline/ocr/colab_real_ocr_numbers.ipynb`: same job as the Kaggle script; data via
+  `kaggle datasets download`, run 2 and old weights via `kaggle kernels output --file-pattern` (checked locally:
+  MD5 matches `checkpoints/`), checkpoints on Drive `MyDrive/miras_ocr_numbers`, resumable. Token cell takes
+  `kaggle.json` or `access_token`. Local CPU smoke: init from run 2 copies 131/131 output rows (digits, `/`, `-`
+  already in its charset); run 2 reads CVL at ~93 % CER before fine-tuning.
+- 2026-12-17 night: Colab notebook opened in the owner's Chrome, Drive connected, T4 attached; stopped at the Kaggle
+  token upload (owner must choose `C:\Users\hashi\.kaggle\access_token` themselves). Owner resumes in the morning:
+  reopen the notebook, Run all, upload the token. ~3 h total.

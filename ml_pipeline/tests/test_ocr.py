@@ -60,6 +60,16 @@ def _fake_corpus(root: Path) -> None:
             _line_image(nust / "Dataset" / "images" / f"{i:05d}.jpg", 300 + i)
             lines.append(f"Dataset/images/{i:05d}.jpg\t{TEXTS[i % 4]}")
         (nust / f"{split}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    ouhd = root / "ouhdl"
+    (ouhd / "Dataset" / "Data_1000" / "img").mkdir(parents=True)
+    for split, nums in (("train", range(0, 3)), ("val", range(3, 4)), ("test", range(4, 5))):
+        with open(ouhd / f"{split}.csv", "w", newline="", encoding="utf-8") as fh:
+            wr = csv.writer(fh)
+            wr.writerow(["id", "csv", "img", "line", "writer_id"])
+            for i in nums:
+                rel = f"Dataset/Data_1000/img/img_{i:04d}_0.png"
+                _line_image(ouhd / rel, 500 + i)
+                wr.writerow([i, "x.csv", rel, TEXTS[i % 4], i])
     forms = root / "forms" / "Line_data_newforms"
     (forms / "Images").mkdir(parents=True)
     with open(forms / "New_data_labels.csv", "w", newline="", encoding="utf-8") as fh:
@@ -91,12 +101,13 @@ def test_collect_and_split_keep_writers_apart(tmp_path):
     samples = collect_samples([tmp_path])
     sources = {s.source for s in samples}
     # Real handwriting only: the computer-rendered urdoocr lines and synthetic cells are not collected.
-    assert sources == {"unhd", "manifest", "nust_uhwr", "form_lines"}
+    assert sources == {"unhd", "manifest", "nust_uhwr", "ouhdl", "form_lines"}
     assert next(s.text for s in samples if s.source == "manifest") == "12/3"
     assert len([s for s in samples if s.source == "nust_uhwr"]) == 10
     train, val, test = split_samples(samples, val_fraction=0.3, test_fraction=0.3)
     # NUST-UHWR keeps its published split.
     assert [len([s for s in part if s.source == "nust_uhwr"]) for part in (train, val, test)] == [6, 2, 2]
+    assert [len([s for s in part if s.source == "ouhdl"]) for part in (train, val, test)] == [3, 1, 1]
     # Lines of one form (one writer) stay in one split.
     forms = [{s.group for s in part if s.source == "form_lines"} for part in (train, val, test)]
     assert not (forms[0] & forms[1]) and not (forms[0] & forms[2]) and not (forms[1] & forms[2])

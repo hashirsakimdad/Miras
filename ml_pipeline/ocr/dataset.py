@@ -10,7 +10,8 @@ Supported layouts (as published on Kaggle; found anywhere under the given roots)
 * **Form lines** (Kaggle ``80cleanocrlines``) - a CSV with ``Labels`` and ``path`` columns beside ``Images/``.
 * **Manifest** - any ``*.ocr.csv`` with ``image,text`` columns (paths relative to the CSV). Use this for real
   register cells once clerks have typed them. Optional ``source`` and ``group`` (rows sharing a group stay in one
-  split, e.g. a register page) columns.
+  split, e.g. a register page) columns, and ``split`` (train/val/test) to keep a dataset's published split.
+  ``prepare_numbers.py`` writes one for real handwritten numbers (CVL digit strings, MathWriting).
 
 Only real handwriting is trained on: the owner ruled out synthetic data (2026-12-16). "Urdu OCR data" (``main.csv``)
 is computer-rendered font text and manifests whose source names synthetic data (``synth...``) are skipped;
@@ -162,6 +163,22 @@ def find_nust_uhwr(root: Path | FileIndex) -> list[Sample]:
     return out
 
 
+def find_ouhdl(root: Path | FileIndex) -> list[Sample]:
+    """OUHD-L (CC BY 4.0): real pen-written lines, 311 writers; the line image the pen trace was drawn into."""
+    idx, out = _index(root), []
+    for split_file in idx.files(lambda n: n in ("train.csv", "val.csv", "test.csv")):
+        with open(split_file, encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            if not {"img", "line"} <= set(reader.fieldnames or []):
+                continue
+            for row in reader:
+                img = split_file.parent / row["img"].strip()
+                text = normalize_label(row.get("line", ""))
+                if text and img.name in idx.names(img.parent):
+                    out.append(Sample(img, text, "ouhdl", split_file.stem))  # published writer-separated split
+    return out
+
+
 def find_form_lines(root: Path | FileIndex) -> list[Sample]:
     idx, out = _index(root), []
     for csv_path in idx.files(lambda n: n.lower().endswith("labels.csv")):
@@ -183,13 +200,17 @@ def find_manifests(root: Path | FileIndex) -> list[Sample]:
     for csv_path in idx.files(lambda n: n.endswith(".ocr.csv")):
         with open(csv_path, encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
-                img = (csv_path.parent / row["image"]).resolve()
+                img = (csv_path.parent / row["image"].replace("\\", "/")).resolve()  # manifests made on Windows
                 text = normalize_label(row.get("text", ""))
                 source = (row.get("source") or "manifest").strip()
                 if source.lower().startswith("synth"):
                     continue  # synthetic cells are not trained on
                 if img.exists() and text:
-                    out.append(Sample(img, text, source, f"{source}:" + (row.get("group") or img.stem)))
+                    split = (row.get("split") or "").strip().lower()
+                    group = (
+                        split if split in ("train", "val", "test") else f"{source}:" + (row.get("group") or img.stem)
+                    )
+                    out.append(Sample(img, text, source, group))  # a published split column is kept as it is
     return out
 
 
@@ -204,7 +225,7 @@ def collect_samples(roots: Iterable[Path], cache: Path | None = None) -> list[Sa
         t0 = time.time()
         idx = FileIndex(Path(root))
         print(f"indexed {sum(map(len, idx.dirs.values()))} files under {root} in {time.time() - t0:.0f}s", flush=True)
-        for finder in (find_unhd, find_pucit, find_nust_uhwr, find_form_lines, find_manifests):
+        for finder in (find_unhd, find_pucit, find_nust_uhwr, find_ouhdl, find_form_lines, find_manifests):
             t0 = time.time()
             found = finder(idx)
             print(f"  {finder.__name__}: {len(found)} lines in {time.time() - t0:.0f}s", flush=True)
