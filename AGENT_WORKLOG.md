@@ -541,3 +541,20 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   (khewat 161 -> 91, share 1/32 -> 1132); every such cell is in `low_confidence_fields` and the audit is fail /
   incomplete. Note: the runner's `amber_fields` counts only reconstructed cells, not low-confidence ones.
 - Frontend `npm run build` clean.
+
+### 2026-12-21 (late): full app tested in the browser and recorded
+
+- Servers: `uvicorn backend.app.main:app` (gguf LLM on) + `next start`; page `data/samples/demo/demo_register_damaged.png`
+  (synthetic register_0001 + a drawn blot and torn edge, demo only). Recording (27 frames):
+  `C:\Users\hashi\Downloads\miras_app_test_walkthrough.gif`.
+- Worked: Intake upload -> 7 pipeline steps tick off (damage 0.5 % of page, 18 rows read) -> Review (Raw / Restored /
+  Mask views; blot and tear show in the mask; per-field before/restored crops; OCR-unsure and math-check flags,
+  e.g. khewat 25 read as 20 flagged, area 19-29-0 caught as not normalized) -> Sign-off ("Seal record" stays
+  disabled while fields are unreviewed and shares sum to 15/8) -> Records list. Original pixels 99.5 %.
+- **Bugs found:**
+  1. First run: backend died with a segfault (exit 139) during restore, gguf LLM loaded, ~1.2 GB RAM free of 8 GB.
+     Not reproduced in a second run or in a standalone TestClient run: likely memory pressure (llama.cpp + torch +
+     Chrome). The half-processed document stays in Records as "In review" with no owner.
+  2. LLM audit notes always fail on a full page: "Requested tokens (2585) exceed context window of 2048"
+     (`llm_ctx = 2048` in `backend/app/config.py`). Handled (advisory note says unavailable); the math checks still run.
+- Not a bug: the OCR misreads on this printed page are the known real-v3 weakness; all are flagged for the clerk.
