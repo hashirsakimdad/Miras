@@ -57,7 +57,7 @@ def make_llm_client(settings: Settings) -> LLMClient | None:
         except ImportError:
             log.warning("llama-cpp-python is not installed (see backend/requirements.txt); running without the LLM.")
             return None
-        log.info("Fine-tuned LLM loaded: %s", settings.llm_gguf_path)
+        log.info("Fine-tuned LLM found: %s (loaded on first use if RAM allows)", settings.llm_gguf_path)
         return client
     if not settings.llm_enabled:
         return None

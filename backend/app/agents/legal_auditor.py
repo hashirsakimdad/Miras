@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol, TypedDict
 
@@ -128,29 +129,71 @@ def parse_json_reply(text: str) -> dict[str, Any]:
     return value
 
 
+class LowMemoryError(RuntimeError):
+    """Not enough free RAM to load the GGUF model right now; callers fall back to the deterministic result."""
+
+
 class GGUFClient:
     """The project's own fine-tuned model (``checkpoints/*.gguf``), run inside the API process with llama.cpp.
 
     Exported by ``ml_pipeline/llm_finetune/kaggle_finetune.ipynb``. Always ``temperature=0.0`` + JSON mode. llama.cpp
     is not thread-safe, so calls are serialized.
+
+    The model is loaded on first use, not at startup, and only if enough RAM is free: on an 8 GB laptop with the
+    browser open, loading it next to PyTorch crashed the API (segfault, 2026-12-21). If memory is short the call
+    raises ``LowMemoryError`` and the caller keeps its deterministic result; a later call tries again.
     """
 
-    def __init__(self, model_path: Path, n_ctx: int = 2048, n_threads: int | None = None) -> None:
-        from llama_cpp import Llama
+    def __init__(
+        self,
+        model_path: Path,
+        n_ctx: int = 4096,
+        n_threads: int | None = None,
+        min_free_mb: int | None = None,
+        free_mb: Callable[[], float] | None = None,
+    ) -> None:
+        import llama_cpp  # noqa: F401  (fail at startup, not on first use, if the package is missing)
 
-        self._llm = Llama(model_path=str(model_path), n_ctx=n_ctx, n_threads=n_threads, verbose=False)
+        self._path = model_path
+        self._n_ctx = n_ctx
+        self._n_threads = n_threads
+        # model file + ~1 GB for the KV cache, llama.cpp buffers and headroom for the OS
+        self._min_free_mb = min_free_mb if min_free_mb is not None else model_path.stat().st_size / 2**20 + 1024
+        self._free_mb = free_mb or _free_memory_mb
+        self._llm: Any = None
         self._lock = threading.Lock()
         self.model = model_path.name
 
+    @property
+    def loaded(self) -> bool:
+        return self._llm is not None
+
+    def _load(self) -> None:
+        free = self._free_mb()
+        if free < self._min_free_mb:
+            raise LowMemoryError(f"{free:.0f} MB RAM free, {self._min_free_mb:.0f} MB needed to load {self.model}")
+        from llama_cpp import Llama
+
+        self._llm = Llama(model_path=str(self._path), n_ctx=self._n_ctx, n_threads=self._n_threads, verbose=False)
+        log.info("Fine-tuned LLM loaded on first use: %s (%.0f MB RAM was free)", self.model, free)
+
     def complete_json(self, system: str, user: str) -> dict[str, Any]:
         with self._lock:
+            if self._llm is None:
+                self._load()
             out = self._llm.create_chat_completion(
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 temperature=0.0,
-                max_tokens=512,
+                max_tokens=1024,  # 512 cut a batch's findings off mid-JSON; prompt + reply fit in n_ctx=4096
                 response_format={"type": "json_object"},
             )
         return parse_json_reply(out["choices"][0]["message"]["content"] or "{}")
+
+
+def _free_memory_mb() -> float:
+    import psutil
+
+    return psutil.virtual_memory().available / 2**20
 
 
 class LocalLLMClient:
@@ -243,6 +286,27 @@ def _row_payload(rows: list[JamabandiRow]) -> list[dict[str, Any]]:
     ]
 
 
+REVIEW_BATCH_ROWS = 8  # rows per LLM review prompt: well inside a 4,096-token window with the system prompt
+
+
+def _row_batches(rows: list[JamabandiRow], size: int = REVIEW_BATCH_ROWS) -> list[list[JamabandiRow]]:
+    """Consecutive rows in groups of ``size``, never splitting one khewat across two groups when it fits in one."""
+    batches: list[list[JamabandiRow]] = []
+    current: list[JamabandiRow] = []
+    for row in rows:
+        same_khewat = bool(current) and current[-1].khewat_no == row.khewat_no
+        if len(current) >= size and not same_khewat:
+            batches.append(current)
+            current = []
+        elif len(current) >= 2 * size:  # one huge khewat: split it anyway
+            batches.append(current)
+            current = []
+        current.append(row)
+    if current:
+        batches.append(current)
+    return batches
+
+
 def build_auditor_graph(llm: LLMClient | None = None):
     def arithmetic(state: AuditState) -> AuditState:
         record = state["record"]
@@ -256,33 +320,55 @@ def build_auditor_graph(llm: LLMClient | None = None):
 
     def llm_review(state: AuditState) -> AuditState:
         assert llm is not None
-        user = json.dumps(
-            {"rows": _row_payload(state["rows"]), "arithmetic_checks": [c.model_dump() for c in state["checks"]]},
-            ensure_ascii=False,
-        )
-        try:
-            reply = llm.complete_json(SYSTEM_PROMPT, user)
-        except Exception as exc:  # network, auth, bad JSON: the deterministic audit still stands
-            log.warning("LLM review failed: %s", exc)
-            return {"llm_notes": f"LLM review unavailable ({type(exc).__name__}).", "llm_used": False}
+        rows, checks = state["rows"], state["checks"]
+        replies: list[dict[str, Any]] = []
+        last_error = ""
+        # A whole page in one prompt overflowed the 2,048-token window (2,585 tokens for 18 rows), so every
+        # full-page review failed. Review a few rows at a time, each with only the checks that concern them.
+        for batch in _row_batches(rows):
+            ids = {r.row_id for r in batch}
+            khewats = {r.khewat_no for r in batch}
+            relevant = [
+                c.model_dump()
+                for c in checks
+                if c.status != "pass" and (ids & set(c.row_ids) or c.khewat_no in khewats or not c.row_ids)
+            ]
+            user = json.dumps({"rows": _row_payload(batch), "arithmetic_checks": relevant}, ensure_ascii=False)
+            try:
+                replies.append(llm.complete_json(SYSTEM_PROMPT, user))
+            except Exception as exc:  # low memory, bad JSON, timeout: the deterministic audit still stands
+                log.warning("LLM review failed: %s", exc)
+                last_error = type(exc).__name__
+                if isinstance(exc, LowMemoryError | httpx.TransportError):
+                    break  # the model is not available at all: do not retry it batch after batch
+                # one malformed reply: review the remaining rows anyway
+        if not replies:
+            return {"llm_notes": f"LLM review unavailable ({last_error}).", "llm_used": False}
 
-        by_id = {r.row_id: r for r in state["rows"]}
+        by_id = {r.row_id: r for r in rows}
         known = {(t.row_id, t.original) for t in state["terminology"]}
         extra: list[TermNormalization] = []
-        for item in reply.get("terminology") or []:
-            if not isinstance(item, dict):
-                continue
-            row = by_id.get(str(item.get("row_id", "")))
-            original, normalized = str(item.get("original", "")), str(item.get("normalized", ""))
-            if row is None or not original or not normalized or original == normalized:
-                continue
-            if original not in row.owner_details or (row.row_id, original) in known:
-                continue  # drop suggestions that quote text which is not on the page
-            extra.append(
-                TermNormalization(original=original, normalized=normalized, field="owner_details", row_id=row.row_id)
-            )
-            known.add((row.row_id, original))
-        notes, dropped = _verified_findings(reply, state["rows"])
+        notes: list[str] = []
+        dropped = 0
+        for reply in replies:
+            for item in reply.get("terminology") or []:
+                if not isinstance(item, dict):
+                    continue
+                row = by_id.get(str(item.get("row_id", "")))
+                original, normalized = str(item.get("original", "")), str(item.get("normalized", ""))
+                if row is None or not original or not normalized or original == normalized:
+                    continue
+                if original not in row.owner_details or (row.row_id, original) in known:
+                    continue  # drop suggestions that quote text which is not on the page
+                extra.append(
+                    TermNormalization(
+                        original=original, normalized=normalized, field="owner_details", row_id=row.row_id
+                    )
+                )
+                known.add((row.row_id, original))
+            batch_notes, batch_dropped = _verified_findings(reply, rows)
+            notes += batch_notes
+            dropped += batch_dropped
         if dropped:
             log.info("LLM review: dropped %d finding(s) that could not be checked against the page", dropped)
         return {

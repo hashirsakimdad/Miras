@@ -160,3 +160,119 @@ def test_make_llm_client_disables_when_server_down() -> None:
     assert make_llm_client(settings) is None
     assert make_llm_client(Settings(llm_provider="none", _env_file=None)) is None
     assert make_llm_client(Settings(llm_provider="groq", groq_api_key=None, _env_file=None)) is None
+
+
+def big_record(owners: int = 20) -> JamabandiRecord:
+    rows = [
+        JamabandiRow(
+            row_id=f"r{i:02d}",
+            khewat_no=str(i // 4),  # 4 owners per khewat
+            owner_details=f"مالک {i} ولد علی",
+            share_fraction="1/4",
+            land_area=LandArea(kanal=1),
+        )
+        for i in range(owners)
+    ]
+    return JamabandiRecord(rows=rows)
+
+
+def test_llm_review_sends_a_full_page_in_small_batches() -> None:
+    """A whole page in one prompt overflowed the model's context window; every batch must stay small."""
+    llm = FakeLLM({"notes": "ok"})
+    report = audit_record(big_record(20), llm)
+    assert report.llm_used
+    assert len(llm.calls) == 3  # 20 rows -> 8 + 8 + 4, khewats of 4 kept whole
+    sent = [json.loads(c)["rows"] for c in llm.calls]
+    assert [r["row_id"] for batch in sent for r in batch] == [f"r{i:02d}" for i in range(20)]
+    for batch in sent:
+        assert len(batch) <= 8
+        khewats = {r["khewat_no"] for r in batch}
+        for k in khewats:  # a khewat is never split between prompts
+            assert sum(r["khewat_no"] == k for r in batch) == 4
+
+
+def test_llm_review_keeps_batches_done_before_a_failure() -> None:
+    class FailsSecond(FakeLLM):
+        def complete_json(self, system: str, user: str) -> dict[str, Any]:
+            self.calls.append(user)
+            if len(self.calls) == 2:
+                raise TimeoutError("slow")
+            return {"notes": ""}
+
+    report = audit_record(big_record(20), FailsSecond({}))
+    assert report.llm_used  # the first batch was reviewed; the math checks are unchanged either way
+
+
+def test_gguf_client_loads_on_first_use_and_refuses_when_memory_is_short(tmp_path, monkeypatch) -> None:
+    import sys
+    import types
+
+    from backend.app.agents.legal_auditor import GGUFClient, LowMemoryError
+
+    loads: list[str] = []
+
+    class FakeLlama:
+        def __init__(self, model_path: str, **_: Any) -> None:
+            loads.append(model_path)
+
+        def create_chat_completion(self, **_: Any) -> dict[str, Any]:
+            return {"choices": [{"message": {"content": '{"notes": "fine"}'}}]}
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.SimpleNamespace(Llama=FakeLlama))
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x" * 1024)
+    free = {"mb": 500.0}
+    client = GGUFClient(model, min_free_mb=2000, free_mb=lambda: free["mb"])
+    assert not client.loaded  # nothing loaded at startup
+
+    with pytest.raises(LowMemoryError):
+        client.complete_json("s", "u")
+    assert not client.loaded and loads == []
+
+    free["mb"] = 4000.0  # memory freed up: the next call loads it once
+    assert client.complete_json("s", "u") == {"notes": "fine"}
+    assert client.complete_json("s", "u") == {"notes": "fine"}
+    assert client.loaded and len(loads) == 1
+
+
+def test_low_memory_keeps_the_deterministic_audit(tmp_path, monkeypatch) -> None:
+    import sys
+    import types
+
+    from backend.app.agents.legal_auditor import GGUFClient
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.SimpleNamespace(Llama=object))
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    report = audit_record(record(), GGUFClient(model, min_free_mb=10_000, free_mb=lambda: 100.0))
+    assert not report.llm_used
+    assert report.status == audit_record(record()).status
+    assert "LowMemoryError" in (report.llm_notes or "")
+
+
+def test_one_malformed_batch_does_not_stop_the_review() -> None:
+    class BadFirst(FakeLLM):
+        def complete_json(self, system: str, user: str) -> dict[str, Any]:
+            self.calls.append(user)
+            if len(self.calls) == 1:
+                raise json.JSONDecodeError("Expecting ',' delimiter", "{", 1)
+            return {"notes": ""}
+
+    llm = BadFirst({})
+    report = audit_record(big_record(20), llm)
+    assert len(llm.calls) == 3 and report.llm_used
+
+
+def test_low_memory_is_not_retried_for_every_batch(tmp_path, monkeypatch) -> None:
+    import sys
+    import types
+
+    from backend.app.agents.legal_auditor import GGUFClient
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.SimpleNamespace(Llama=object))
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    checks: list[int] = []
+    client = GGUFClient(model, min_free_mb=10_000, free_mb=lambda: checks.append(1) or 100.0)
+    audit_record(big_record(20), client)
+    assert len(checks) == 1

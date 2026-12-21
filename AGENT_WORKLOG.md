@@ -541,3 +541,35 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   (khewat 161 -> 91, share 1/32 -> 1132); every such cell is in `low_confidence_fields` and the audit is fail /
   incomplete. Note: the runner's `amber_fields` counts only reconstructed cells, not low-confidence ones.
 - Frontend `npm run build` clean.
+
+### 2026-12-21 (late): full app tested in the browser and recorded
+
+- Servers: `uvicorn backend.app.main:app` (gguf LLM on) + `next start`; page `data/samples/demo/demo_register_damaged.png`
+  (synthetic register_0001 + a drawn blot and torn edge, demo only). Recording (27 frames):
+  `C:\Users\hashi\Downloads\miras_app_test_walkthrough.gif`.
+- Worked: Intake upload -> 7 pipeline steps tick off (damage 0.5 % of page, 18 rows read) -> Review (Raw / Restored /
+  Mask views; blot and tear show in the mask; per-field before/restored crops; OCR-unsure and math-check flags,
+  e.g. khewat 25 read as 20 flagged, area 19-29-0 caught as not normalized) -> Sign-off ("Seal record" stays
+  disabled while fields are unreviewed and shares sum to 15/8) -> Records list. Original pixels 99.5 %.
+- **Bugs found:**
+  1. First run: backend died with a segfault (exit 139) during restore, gguf LLM loaded, ~1.2 GB RAM free of 8 GB.
+     Not reproduced in a second run or in a standalone TestClient run: likely memory pressure (llama.cpp + torch +
+     Chrome). The half-processed document stays in Records as "In review" with no owner.
+  2. LLM audit notes always fail on a full page: "Requested tokens (2585) exceed context window of 2048"
+     (`llm_ctx = 2048` in `backend/app/config.py`). Handled (advisory note says unavailable); the math checks still run.
+- Not a bug: the OCR misreads on this printed page are the known real-v3 weakness; all are flagged for the clerk.
+
+### 2026-12-22: fixed the three problems found in the browser walkthrough
+
+1. **API crash (segfault) with the local LLM on a low-RAM laptop.** `GGUFClient` no longer loads the model at
+   startup: it loads on first use, and only if free RAM >= model size + 1 GB (psutil); otherwise it raises
+   `LowMemoryError`, callers keep the deterministic result, and a later call tries again. Retest in the browser with
+   Chrome open (~1.2 GB free): page processed in ~10 s, no crash, warnings logged, audit = arithmetic only.
+2. **LLM audit notes always failed on a full page** (2,585 tokens > n_ctx 2048). `llm_ctx` 2048 -> 4096; the review
+   now sends 8 rows at a time (a khewat kept whole) with only the checks that concern them; `max_tokens` 512 -> 1024
+   (512 cut a batch's JSON off); a malformed batch no longer stops the rest, low memory is not retried per batch.
+   Real model on the 18-row demo page: `llm_used=True`, no errors, 219 s on CPU (slow: ~70 s per batch).
+3. **Empty "In review" record left by a crashed upload.** Records (`listRecords`) skips documents still `uploaded`;
+   the Intake queue already retries them.
+- Tests: +6 (batching, khewat not split, partial failure, lazy load, low memory, no per-batch retry). Full suite
+  192 passed; ruff, ESLint, tsc and `next build` clean. Retest GIF: `Downloads\miras_app_retest_after_fixes.gif`.
