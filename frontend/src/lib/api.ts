@@ -520,7 +520,9 @@ export async function listRecords(filters?: {
   year?: string;
 }): Promise<LandRecord[]> {
   if (USE_MOCK) return mock.listRecords(filters);
-  const docs = await call<ApiDoc[]>("");
+  // A page still "uploaded" has not been restored (or its processing was cut off, e.g. the API crashed): it is not a
+  // record yet. The Intake queue retries it; listing it here showed an empty "In review" record.
+  const docs = (await call<ApiDoc[]>("")).filter((d) => d.status !== "uploaded");
   let rows: LandRecord[] = docs.map((doc) => {
     const meta = docMeta(doc.id);
     const docRows = doc.record?.rows ?? [];

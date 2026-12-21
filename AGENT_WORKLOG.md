@@ -558,3 +558,18 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   2. LLM audit notes always fail on a full page: "Requested tokens (2585) exceed context window of 2048"
      (`llm_ctx = 2048` in `backend/app/config.py`). Handled (advisory note says unavailable); the math checks still run.
 - Not a bug: the OCR misreads on this printed page are the known real-v3 weakness; all are flagged for the clerk.
+
+### 2026-12-22: fixed the three problems found in the browser walkthrough
+
+1. **API crash (segfault) with the local LLM on a low-RAM laptop.** `GGUFClient` no longer loads the model at
+   startup: it loads on first use, and only if free RAM >= model size + 1 GB (psutil); otherwise it raises
+   `LowMemoryError`, callers keep the deterministic result, and a later call tries again. Retest in the browser with
+   Chrome open (~1.2 GB free): page processed in ~10 s, no crash, warnings logged, audit = arithmetic only.
+2. **LLM audit notes always failed on a full page** (2,585 tokens > n_ctx 2048). `llm_ctx` 2048 -> 4096; the review
+   now sends 8 rows at a time (a khewat kept whole) with only the checks that concern them; `max_tokens` 512 -> 1024
+   (512 cut a batch's JSON off); a malformed batch no longer stops the rest, low memory is not retried per batch.
+   Real model on the 18-row demo page: `llm_used=True`, no errors, 219 s on CPU (slow: ~70 s per batch).
+3. **Empty "In review" record left by a crashed upload.** Records (`listRecords`) skips documents still `uploaded`;
+   the Intake queue already retries them.
+- Tests: +6 (batching, khewat not split, partial failure, lazy load, low memory, no per-batch retry). Full suite
+  196 passed; ruff, ESLint, tsc and `next build` clean. Retest GIF: `Downloads\miras_app_retest_after_fixes.gif`.

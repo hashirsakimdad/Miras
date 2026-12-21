@@ -10,6 +10,7 @@ langgraph>=0.2
 groq>=0.11
 supabase>=2.5
 reportlab>=4.2
+psutil>=5.9  # free-RAM check before loading the local LLM
 # Urdu OCR (optional, large download). Without it the clerk types every cell:
 # paddlepaddle>=2.6
 # paddleocr>=2.8,<3

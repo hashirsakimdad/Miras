@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     llm_provider: Literal["gguf", "local", "groq", "none"] = "gguf"
     llm_gguf_path: Path = REPO_ROOT / "checkpoints" / "miras-qwen2.5-3b-q4_k_m.gguf"
     llm_threads: int | None = None  # CPU threads for llama.cpp (None = all cores)
-    llm_ctx: int = 2048
+    llm_ctx: int = 4096  # 2048 was too small for a page's audit review (2,585 tokens for 18 rows)
     llm_row_parser: bool = True  # use the model for cells the deterministic parsers cannot read
     llm_base_url: str = "http://localhost:8080/v1"  # only for llm_provider="local"
     llm_model: str = "miras-qwen2.5-3b"
