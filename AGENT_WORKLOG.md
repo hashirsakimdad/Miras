@@ -572,4 +572,4 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 3. **Empty "In review" record left by a crashed upload.** Records (`listRecords`) skips documents still `uploaded`;
    the Intake queue already retries them.
 - Tests: +6 (batching, khewat not split, partial failure, lazy load, low memory, no per-batch retry). Full suite
-  196 passed; ruff, ESLint, tsc and `next build` clean. Retest GIF: `Downloads\miras_app_retest_after_fixes.gif`.
+  192 passed; ruff, ESLint, tsc and `next build` clean. Retest GIF: `Downloads\miras_app_retest_after_fixes.gif`.
