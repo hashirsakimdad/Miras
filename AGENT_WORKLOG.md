@@ -502,3 +502,15 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   Full suite 186 passed.
 - **Next:** test the new model on real register photos (the only real page, 2011, is too small); if joining words
   (ولد / قوم / سکنہ) are misread on real pages, add real register line crops to training.
+
+### 2026-12-21: no replies to outreach; online search for real register pages found none
+
+- Gmail: no replies yet from KP Land Records, Dr. Missen or Dr. Husnain (emails of 2026-12-17). Follow-up replies
+  saved as **Gmail drafts** in the three threads (not sent; owner to review and send).
+- Online search for public scans of handwritten Urdu Jamabandi / Fard / register pages: none usable.
+  archive.org (English + Urdu queries: جمعبندی، پٹواری، انتقال اراضی، مسل حقیت) gave only unrelated items; "کینال
+  پٹواری گائیڈ" is a printed exam guide (downloaded, checked, deleted). Punjab Digital Library (Pakistan) has printed
+  English settlement reports and Dastur-ul-amal patwarian, not handwritten registers. Govt portals serve computerised
+  fards only.
+- Still blocked on real register photos; the most likely source remains the owner photographing a few old Fard /
+  Jamabandi copies.
