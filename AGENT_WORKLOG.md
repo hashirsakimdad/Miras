@@ -530,3 +530,14 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   table pages: p32 1.45 % -> 0.33 %, p34 1.22 % -> 0.03 %; torn register unchanged (4.83 %). Full suite 186 passed.
 - Known limits left: a bold title above fine print is still masked (stroke width comes from the fine print); one
   9 px double rule segment still masked; the cover's white library label is masked as a backing hole.
+
+### 2026-12-21 (evening): docs brought up to date; end-to-end check with the real v3 OCR model
+
+- `docs/MODEL_CARDS.md` OCR card rewritten for real v3 (data, per-dataset CER, calibration: at 0.95 catches 97.5 %
+  of misread real lines but flags 91 % of whole handwritten lines). README rewritten: stages + safety rules, real
+  results, demo steps, data policy.
+- End-to-end API run (`real_page_run`, `data/validation/demo_run/`): old torn register, 1905 table page, synthetic
+  register_0000. Pixel lock held on all 3. Synthetic page: 20 rows read, but real v3 misreads printed numbers
+  (khewat 161 -> 91, share 1/32 -> 1132); every such cell is in `low_confidence_fields` and the audit is fail /
+  incomplete. Note: the runner's `amber_fields` counts only reconstructed cells, not low-confidence ones.
+- Frontend `npm run build` clean.
