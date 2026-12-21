@@ -38,6 +38,7 @@ BLOT_WIDTH_FACTOR = 3.0
 MIN_BLOB_AREA = 100
 MAX_ECCENTRICITY = 0.995
 RULE_THICKNESS_CV = 0.15
+RULE_THICKNESS_ABS_PX = 1.0
 MASK_MARGIN_PX = 3
 MAX_MASK_RATIO = float(os.environ.get("MAX_MASK_RATIO", "0.35"))
 MIN_PAPER_CHROMA = 6.0
@@ -142,7 +143,9 @@ def _is_ruled_line(component: np.ndarray, max_eccentricity: float) -> bool:
     axis = 0 if component.shape[1] >= component.shape[0] else 1
     thickness = component.sum(axis=axis)
     thickness = thickness[thickness > 0]
-    return bool(thickness.std() <= RULE_THICKNESS_CV * thickness.mean())
+    # A thin rule on an old scan wobbles by a pixel along its length: for a 3 px rule that is ~30 %, so the
+    # relative test alone rejects real rules (seen on the 1905 Punjab report tables). Allow 1 px absolute.
+    return bool(thickness.std() <= max(RULE_THICKNESS_CV * thickness.mean(), RULE_THICKNESS_ABS_PX))
 
 
 def extract_damage_mask(

@@ -502,3 +502,42 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   Full suite 186 passed.
 - **Next:** test the new model on real register photos (the only real page, 2011, is too small); if joining words
   (ولد / قوم / سکنہ) are misread on real pages, add real register line crops to training.
+
+### 2026-12-21: no replies to outreach; online search for real register pages found none
+
+- Gmail: no replies yet from KP Land Records, Dr. Missen or Dr. Husnain (emails of 2026-12-17). Follow-up replies
+  saved as **Gmail drafts** in the three threads (not sent; owner to review and send).
+- Online search for public scans of handwritten Urdu Jamabandi / Fard / register pages: none usable.
+  archive.org (English + Urdu queries: جمعبندی، پٹواری، انتقال اراضی، مسل حقیت) gave only unrelated items; "کینال
+  پٹواری گائیڈ" is a printed exam guide (downloaded, checked, deleted). Punjab Digital Library (Pakistan) has printed
+  English settlement reports and Dastur-ul-amal patwarian, not handwritten registers. Govt portals serve computerised
+  fards only.
+- Still blocked on real register photos; the most likely source remains the owner photographing a few old Fard /
+  Jamabandi copies.
+
+### 2026-12-21 (later): cleanup stage tested on real aged pages; thin table rules no longer flagged as damage
+
+- Inputs (local only, `data/` is git-ignored): 6 pages of the 1905 *Punjab Land Record and Agricultural Department
+  Report* (owner's download from Punjab Digital Library, rendered at 150 dpi; printed English, real aged paper and
+  ruled tables) + one torn old register page from an ApniLaw article (English handwriting, logo overlay) in
+  `data/samples/aged_real/`. The esahayak images are Gurmukhi portal screenshots: not used. LinkedIn article has no
+  images; the Facebook group post cannot be fetched. None of these has Urdu handwriting, so they test Stage 1 only.
+- `validate_page` results in `data/validation/aged_real/`: torn right edge of the old register correctly masked;
+  Sauvola keeps faint handwriting. **Bug:** on table pages the thin vertical column rules (3-5 px) were masked as
+  damage: stroke width estimates 1 px on fine print, so rules survive the opening, and the ruled-line filter's
+  relative thickness test (CV <= 0.15) fails because 1 px wobble on a 3 px rule is ~30 %.
+- Fix (`damage_mask._is_ruled_line`): thickness std may also be up to `RULE_THICKNESS_ABS_PX = 1.0`. Mask ratio on
+  table pages: p32 1.45 % -> 0.33 %, p34 1.22 % -> 0.03 %; torn register unchanged (4.83 %). Full suite 186 passed.
+- Known limits left: a bold title above fine print is still masked (stroke width comes from the fine print); one
+  9 px double rule segment still masked; the cover's white library label is masked as a backing hole.
+
+### 2026-12-21 (evening): docs brought up to date; end-to-end check with the real v3 OCR model
+
+- `docs/MODEL_CARDS.md` OCR card rewritten for real v3 (data, per-dataset CER, calibration: at 0.95 catches 97.5 %
+  of misread real lines but flags 91 % of whole handwritten lines). README rewritten: stages + safety rules, real
+  results, demo steps, data policy.
+- End-to-end API run (`real_page_run`, `data/validation/demo_run/`): old torn register, 1905 table page, synthetic
+  register_0000. Pixel lock held on all 3. Synthetic page: 20 rows read, but real v3 misreads printed numbers
+  (khewat 161 -> 91, share 1/32 -> 1132); every such cell is in `low_confidence_fields` and the audit is fail /
+  incomplete. Note: the runner's `amber_fields` counts only reconstructed cells, not low-confidence ones.
+- Frontend `npm run build` clean.

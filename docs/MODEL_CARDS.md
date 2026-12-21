@@ -6,10 +6,39 @@ notebooks are in `ml_pipeline/*/kaggle_*.ipynb`. Re-measure and update a card wh
 
 ---
 
-## 1. Urdu OCR — `checkpoints/ocr_crnn_best.pth` (v2, register cells)
+## 1. Urdu OCR — `checkpoints/ocr_crnn_best.pth` (real v3, real handwriting + real numbers)
 
 | | |
 |---|---|
+| Architecture | CRNN: VGG-style CNN (64-px line height) → 2-layer BiLSTM (256) → CTC |
+| Code | `ml_pipeline/ocr/` (`train.py`, `recognizer.py`, `calibrate.py`, `compare_models.py`); served by `backend/app/services/ocr_service.py` |
+| Training data | **Real data only.** Handwritten lines: NUST-UHWR, PUCIT-OHUL, UNHD, OUHD-L, 78 real form lines (22,669 train / 2,011 val / 3,144 test). Numbers: CVL handwritten digit strings, MathWriting human `/` and `-`, real UHaT Urdu digits placed side by side (training only) |
+| Split | Writer-disjoint; numbers are tested only on whole real strings (CVL eval set) |
+| Training | Run 2: 60 epochs from scratch on real lines (Kaggle T4). v3: fine-tuned from run 2 on lines + numbers (Colab T4), best epoch 12 of 13, val CER 5.41% |
+| Previous models | `ocr_crnn_real_v2.pth` (run 2), `ocr_crnn_cells_old.pth` (trained with synthetic register cells); rename one to `ocr_crnn_best.pth` to switch back |
+
+**Held-out test results (character error; lower is better; up to 400 test lines per source, `data/validation/ocr_compare_numbers.json`)**
+
+| Test set | **real v3 (in use)** | run 2 (real lines only) | old (synthetic cells) |
+|---|---|---|---|
+| CVL handwritten digit strings | **11.8%** | 124.8% | 74.6% |
+| NUST-UHWR handwritten lines | 6.2% | **5.9%** | 9.9% |
+| OUHD-L handwritten lines | **4.5%** | 4.6% | 7.2% |
+| Real form lines | 3.6% | 3.6% | 8.8% |
+
+The old model still wins on synthetic register pages (it was trained on those same pages), and loses on every real set.
+
+**Amber flag (confidence = lowest per-letter peak probability).** Calibrated on 2,000 real test lines
+(`data/validation/ocr_calibration_v3.json`): at `OCR_MIN_CONFIDENCE = 0.95` the flag catches **97.5%** of misread
+lines, and 77% of flagged lines really are wrong. Because these are whole handwritten sentences (72% contain at
+least one error), 91% of lines are flagged; register cells are much shorter, so far fewer are expected to be.
+
+**Limitations**
+- Not yet tested on a real Patwari register page: none has been obtained (requests sent to KP Land Records and the
+  IUB handwriting-collection authors). Joining words in owner details (ولد / قوم / سکنہ) are the expected weak spot.
+- Numbers were learned from Latin-digit strings (CVL) and single Urdu digits; real Patwari number styles are untested.
+
+---|---|
 | Architecture | CRNN: VGG-style CNN (64-px line height) → 2-layer BiLSTM (256) → CTC, 142 characters |
 | Code | `ml_pipeline/ocr/` (`train.py`, `synth_cells.py`, `recognizer.py`, `calibrate.py`); served by `backend/app/services/ocr_service.py` |
 | Training data | UNHD + PUCIT-OHUL handwriting, UrduOCR printed lines, 30,000 synthetic register cells: 47,211 train / 1,500 val / 4,192 test |
