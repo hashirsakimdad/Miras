@@ -92,7 +92,7 @@ class LettersOCR:
 
     name = "letters"
 
-    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+    def read(self, cell_gray: np.ndarray, kind: str = "text") -> tuple[str, float]:
         return "ک سس گا", 0.9
 
 

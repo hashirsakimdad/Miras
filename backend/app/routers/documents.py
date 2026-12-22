@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from typing import Annotated, Literal
 
@@ -33,6 +34,7 @@ from backend.app.services import export_service
 from backend.app.services.inference import TILE_SIZE, render_overlay
 from backend.app.services.storage_service import IMAGE_KINDS, Storage, sha256_hex
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/tiff", "image/webp"}
@@ -101,59 +103,60 @@ async def get_document(doc_id: str, storage: StorageDep) -> Document:
 
 @router.post("/{doc_id}/restore", response_model=Document)
 async def restore(doc_id: str, request: Request, storage: StorageDep) -> Document:
-    doc = await _load(storage, doc_id)
-    if doc.status == "signed_off":
-        raise HTTPException(status_code=409, detail="Document is signed off and cannot be re-processed")
-    raw = await asyncio.to_thread(storage.load_blob, doc_id, "raw.png")
-    if raw is None:
-        raise HTTPException(status_code=409, detail="Original image missing")
+    async with _doc_lock(doc_id):
+        doc = await _load(storage, doc_id)
+        if doc.status == "signed_off":
+            raise HTTPException(status_code=409, detail="Document is signed off and cannot be re-processed")
+        raw = await asyncio.to_thread(storage.load_blob, doc_id, "raw.png")
+        if raw is None:
+            raise HTTPException(status_code=409, detail="Original image missing")
 
-    service = request.app.state.restoration
-    extractor = request.app.state.extractor
-    art = await asyncio.to_thread(service.process, _decode_image(raw))
-    record = await asyncio.to_thread(extractor.extract, art.restored, art.mask, art.unrestored)
+        service = request.app.state.restoration
+        extractor = request.app.state.extractor
+        art = await asyncio.to_thread(service.process, _decode_image(raw))
+        record = await asyncio.to_thread(extractor.extract, art.restored, art.mask, art.unrestored)
 
-    images = {
-        "dewarped": art.dewarped,
-        "binary": art.binary,
-        "mask": (art.mask * 255).astype(np.uint8),
-        "reconstructed": (art.reconstructed * 255).astype(np.uint8),
-        "restored": art.restored,
-        "overlay": render_overlay(art),
-    }
-    hashes = {}
-    for kind, array in images.items():
-        png = export_service.png_bytes(array)
-        hashes[kind] = sha256_hex(png)
-        await asyncio.to_thread(storage.save_blob, doc_id, f"{kind}.png", png)
+        images = {
+            "dewarped": art.dewarped,
+            "binary": art.binary,
+            "mask": (art.mask * 255).astype(np.uint8),
+            "reconstructed": (art.reconstructed * 255).astype(np.uint8),
+            "restored": art.restored,
+            "overlay": render_overlay(art),
+        }
+        hashes = {}
+        for kind, array in images.items():
+            png = export_service.png_bytes(array)
+            hashes[kind] = sha256_hex(png)
+            await asyncio.to_thread(storage.save_blob, doc_id, f"{kind}.png", png)
 
-    doc.status = "restored"
-    doc.height, doc.width = art.restored.shape[:2]
-    doc.model_used = art.model_used
-    doc.mask_ratio = round(art.mask_ratio, 6)
-    doc.locked_tiles = [LockedTile(y=y, x=x, size=TILE_SIZE) for y, x in art.locked_tiles]
-    doc.record, doc.audit, doc.signoff = record, None, None
-    await _save(storage, doc)
-    flagged = sum(len(r.reconstructed_flags) for r in record.rows)
-    illegible = sum(len(r.illegible_fields) for r in record.rows)
-    await asyncio.to_thread(
-        storage.append_audit,
-        doc_id,
-        "restore",
-        SYSTEM_ACTOR,
-        {
-            "model_used": art.model_used,
-            "mask_ratio": doc.mask_ratio,
-            "locked_tiles": len(art.locked_tiles),
-            "reconstructed_px": int(art.reconstructed.sum()),
-            "rows": len(record.rows),
-            "amber_fields": flagged,
-            "illegible_fields": illegible,
-            "image_sha256": hashes,
-            "ocr_engine": extractor.engine.name,
-        },
-    )
-    return doc
+        doc.status = "restored"
+        doc.height, doc.width = art.restored.shape[:2]
+        doc.model_used = art.model_used
+        doc.mask_ratio = round(art.mask_ratio, 6)
+        doc.locked_tiles = [LockedTile(y=y, x=x, size=TILE_SIZE) for y, x in art.locked_tiles]
+        doc.record, doc.audit, doc.signoff = record, None, None
+        await _save(storage, doc)
+        flagged = sum(len(r.reconstructed_flags) for r in record.rows)
+        illegible = sum(len(r.illegible_fields) for r in record.rows)
+        await asyncio.to_thread(
+            storage.append_audit,
+            doc_id,
+            "restore",
+            SYSTEM_ACTOR,
+            {
+                "model_used": art.model_used,
+                "mask_ratio": doc.mask_ratio,
+                "locked_tiles": len(art.locked_tiles),
+                "reconstructed_px": int(art.reconstructed.sum()),
+                "rows": len(record.rows),
+                "amber_fields": flagged,
+                "illegible_fields": illegible,
+                "image_sha256": hashes,
+                "ocr_engine": extractor.engine.name,
+            },
+        )
+        return doc
 
 
 @router.get("/{doc_id}/images/{kind}")
@@ -224,60 +227,107 @@ def _merge_khasra_lines(server: list[KhasraLine], incoming: list[KhasraLine]) ->
 
 @router.put("/{doc_id}/rows", response_model=Document)
 async def update_rows(doc_id: str, body: RowsUpdate, storage: StorageDep) -> Document:
-    doc = await _load(storage, doc_id)
-    if doc.status == "signed_off":
-        raise HTTPException(status_code=409, detail="Document is signed off; rows are read-only")
-    if doc.status == "uploaded":
-        raise HTTPException(status_code=409, detail="Run /restore before editing rows")
-    if len({r.row_id for r in body.rows}) != len(body.rows):
-        raise HTTPException(status_code=422, detail="Duplicate row_id")
-    rows, diff = _merge_rows(doc.record.rows if doc.record else [], body.rows)
-    lines = doc.record.khasra_lines if doc.record else []
-    if body.khasra_lines is not None:
-        if len({ln.line_id for ln in body.khasra_lines}) != len(body.khasra_lines):
-            raise HTTPException(status_code=422, detail="Duplicate line_id")
-        lines, line_diff = _merge_khasra_lines(lines, body.khasra_lines)
-        diff = {**diff, **line_diff}
-    doc.record = JamabandiRecord(rows=rows, khasra_total=body.khasra_total, khasra_lines=lines)
-    doc.status, doc.audit = "restored", None
-    await _save(storage, doc)
-    await asyncio.to_thread(
-        storage.append_audit,
-        doc_id,
-        "edit_rows",
-        body.editor,
-        {
-            **diff,
-            "verified": {r.row_id: r.verified_fields for r in rows},
-            "verified_khasra_lines": {ln.line_id: ln.verified_fields for ln in lines},
-            "khasra_total": body.khasra_total.model_dump() if body.khasra_total else None,
-        },
-    )
-    return doc
+    async with _doc_lock(doc_id):
+        doc = await _load(storage, doc_id)
+        if doc.status == "signed_off":
+            raise HTTPException(status_code=409, detail="Document is signed off; rows are read-only")
+        if doc.status == "uploaded":
+            raise HTTPException(status_code=409, detail="Run /restore before editing rows")
+        if len({r.row_id for r in body.rows}) != len(body.rows):
+            raise HTTPException(status_code=422, detail="Duplicate row_id")
+        rows, diff = _merge_rows(doc.record.rows if doc.record else [], body.rows)
+        lines = doc.record.khasra_lines if doc.record else []
+        if body.khasra_lines is not None:
+            if len({ln.line_id for ln in body.khasra_lines}) != len(body.khasra_lines):
+                raise HTTPException(status_code=422, detail="Duplicate line_id")
+            lines, line_diff = _merge_khasra_lines(lines, body.khasra_lines)
+            diff = {**diff, **line_diff}
+        doc.record = JamabandiRecord(rows=rows, khasra_total=body.khasra_total, khasra_lines=lines)
+        doc.status, doc.audit = "restored", None
+        await _save(storage, doc)
+        await asyncio.to_thread(
+            storage.append_audit,
+            doc_id,
+            "edit_rows",
+            body.editor,
+            {
+                **diff,
+                "verified": {r.row_id: r.verified_fields for r in rows},
+                "verified_khasra_lines": {ln.line_id: ln.verified_fields for ln in lines},
+                "khasra_total": body.khasra_total.model_dump() if body.khasra_total else None,
+            },
+        )
+        return doc
+
+
+LLM_PENDING_NOTE = "LLM advisory review is running; its notes appear here when it finishes."
 
 
 @router.post("/{doc_id}/audit", response_model=Document)
 async def run_audit(doc_id: str, request: Request, storage: StorageDep) -> Document:
-    doc = await _load(storage, doc_id)
-    if doc.record is None:
-        raise HTTPException(status_code=409, detail="Run /restore before auditing")
-    if doc.status == "signed_off":
-        raise HTTPException(status_code=409, detail="Document is already signed off")
-    report = await asyncio.to_thread(audit_record, doc.record, request.app.state.llm)
-    doc.audit, doc.status = report, "audited"
-    await _save(storage, doc)
-    await asyncio.to_thread(
-        storage.append_audit,
-        doc_id,
-        "audit",
-        SYSTEM_ACTOR,
-        {
-            "status": report.status,
-            "llm_used": report.llm_used,
-            "checks": [{"name": c.name, "status": c.status, "khewat_no": c.khewat_no} for c in report.checks],
-        },
-    )
-    return doc
+    """The arithmetic audit, returned at once. The LLM's advisory review (minutes on a CPU) runs afterwards in the
+    background and its notes are added to this audit when it finishes; it can never change the checks or status."""
+    async with _doc_lock(doc_id):
+        doc = await _load(storage, doc_id)
+        if doc.record is None:
+            raise HTTPException(status_code=409, detail="Run /restore before auditing")
+        if doc.status == "signed_off":
+            raise HTTPException(status_code=409, detail="Document is already signed off")
+        report = await asyncio.to_thread(audit_record, doc.record, None)
+        llm = request.app.state.llm
+        if llm is not None:
+            report.llm_notes = LLM_PENDING_NOTE
+        doc.audit, doc.status = report, "audited"
+        await _save(storage, doc)
+        await asyncio.to_thread(
+            storage.append_audit,
+            doc_id,
+            "audit",
+            SYSTEM_ACTOR,
+            {
+                "status": report.status,
+                "llm_used": False,
+                "checks": [{"name": c.name, "status": c.status, "khewat_no": c.khewat_no} for c in report.checks],
+            },
+        )
+        if llm is not None:
+            task = asyncio.create_task(_llm_review(storage, doc_id, doc.record, report.audited_at, llm))
+            _BACKGROUND.add(task)  # keep a reference until it finishes, or the event loop may drop it
+            task.add_done_callback(_BACKGROUND.discard)
+        return doc
+
+
+_BACKGROUND: set[asyncio.Task[None]] = set()
+_DOC_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _doc_lock(doc_id: str) -> asyncio.Lock:
+    """One writer per document at a time: the background LLM review must not save over a sign-off or an edit
+    made while it was reading the document."""
+    return _DOC_LOCKS.setdefault(doc_id, asyncio.Lock())
+
+
+async def _llm_review(storage: Storage, doc_id: str, record: JamabandiRecord, audited_at, llm) -> None:  # noqa: ANN001
+    """Run the LLM review and attach its notes to the audit it was started for, if that audit still stands
+    (rows edited, re-audited or signed off in the meantime: the review is about an old page and is dropped)."""
+    try:
+        full = await asyncio.to_thread(audit_record, record, llm)
+    except Exception:
+        log.exception("Background LLM review failed for %s", doc_id)
+        full = None
+    async with _doc_lock(doc_id):
+        doc = await asyncio.to_thread(storage.get_document, doc_id)
+        if doc is None or doc.status != "audited" or doc.audit is None or doc.audit.audited_at != audited_at:
+            return
+        if full is None:
+            doc.audit.llm_notes, doc.audit.llm_used = "LLM review unavailable (error).", False
+        else:
+            doc.audit.llm_notes, doc.audit.llm_used = full.llm_notes, full.llm_used
+            doc.audit.terminology = full.terminology
+        await _save(storage, doc)
+        await asyncio.to_thread(
+            storage.append_audit, doc_id, "llm_review", SYSTEM_ACTOR, {"llm_used": doc.audit.llm_used}
+        )
 
 
 def signoff_blockers(doc: Document) -> list[str]:
@@ -305,22 +355,23 @@ def signoff_blockers(doc: Document) -> list[str]:
 
 @router.post("/{doc_id}/signoff", response_model=Document)
 async def signoff(doc_id: str, body: SignOffRequest, storage: StorageDep) -> Document:
-    doc = await _load(storage, doc_id)
-    if doc.status == "signed_off":
-        raise HTTPException(status_code=409, detail="Document is already signed off")
-    problems = signoff_blockers(doc)
-    if problems:
-        raise HTTPException(status_code=409, detail=" ".join(problems))
-    hashes = await _image_hashes(storage, doc_id)
-    signed_at = utcnow()
-    digest = export_service.signoff_digest(doc, hashes, body.clerk_name, signed_at.isoformat())
-    doc.signoff = SignOff(clerk_name=body.clerk_name, signed_at=signed_at, sha256=digest)
-    doc.status = "signed_off"
-    await _save(storage, doc)
-    await asyncio.to_thread(
-        storage.append_audit, doc_id, "signoff", body.clerk_name, {"sha256": digest, "image_sha256": hashes}
-    )
-    return doc
+    async with _doc_lock(doc_id):
+        doc = await _load(storage, doc_id)
+        if doc.status == "signed_off":
+            raise HTTPException(status_code=409, detail="Document is already signed off")
+        problems = signoff_blockers(doc)
+        if problems:
+            raise HTTPException(status_code=409, detail=" ".join(problems))
+        hashes = await _image_hashes(storage, doc_id)
+        signed_at = utcnow()
+        digest = export_service.signoff_digest(doc, hashes, body.clerk_name, signed_at.isoformat())
+        doc.signoff = SignOff(clerk_name=body.clerk_name, signed_at=signed_at, sha256=digest)
+        doc.status = "signed_off"
+        await _save(storage, doc)
+        await asyncio.to_thread(
+            storage.append_audit, doc_id, "signoff", body.clerk_name, {"sha256": digest, "image_sha256": hashes}
+        )
+        return doc
 
 
 async def _image_hashes(storage: Storage, doc_id: str) -> dict[str, str]:

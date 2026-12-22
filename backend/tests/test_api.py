@@ -172,3 +172,64 @@ def test_khasra_lines_keep_server_flags_and_block_signoff(client: TestClient) ->
     log = client.get(f"/api/documents/{doc_id}/audit-log").json()
     edits = [e["details"].get("changed_khasra_lines") for e in log if e["action"] == "edit_rows"]
     assert edits == [None, {"k001": ["area"]}, {}]  # the first save left the lines out
+
+
+class _GatedLLM:
+    """Fake LLM whose reply waits until the test opens the gate, so the test can act while it 'thinks'."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.gate = threading.Event()
+
+    def complete_json(self, system: str, user: str) -> dict:
+        self.gate.wait(10)
+        row = next(r for r in json.loads(user)["rows"] if r.get("owner_details"))  # quote a row that is on the page
+        return {"findings": [{"row_id": row["row_id"], "quote": row["owner_details"], "note": "checked"}]}
+
+
+def _wait_for(client: TestClient, doc_id: str, done, timeout: float = 10.0) -> dict:  # noqa: ANN001
+    import time
+
+    end = time.time() + timeout
+    while True:
+        doc = client.get(f"/api/documents/{doc_id}").json()
+        if done(doc) or time.time() > end:
+            return doc
+        time.sleep(0.05)
+
+
+def test_audit_returns_at_once_and_llm_notes_follow(client: TestClient) -> None:
+    from backend.app.routers.documents import LLM_PENDING_NOTE
+
+    llm = _GatedLLM()
+    client.app.state.llm = llm
+    doc_id = upload_and_restore(client)["id"]
+    doc = client.post(f"/api/documents/{doc_id}/audit").json()  # returns while the LLM is still blocked
+    assert doc["status"] == "audited" and doc["audit"]["llm_notes"] == LLM_PENDING_NOTE
+    assert not doc["audit"]["llm_used"]
+    checks = doc["audit"]["checks"]
+    llm.gate.set()
+    doc = _wait_for(client, doc_id, lambda d: d["audit"]["llm_used"])
+    assert doc["audit"]["llm_used"] and "checked" in doc["audit"]["llm_notes"]
+    assert doc["audit"]["checks"] == checks and doc["status"] == "audited"  # the LLM changes no check
+    actions = [e["action"] for e in client.get(f"/api/documents/{doc_id}/audit-log").json()]
+    assert actions[-1] == "llm_review"
+
+
+def test_llm_review_of_an_edited_page_is_dropped(client: TestClient) -> None:
+    llm = _GatedLLM()
+    client.app.state.llm = llm
+    doc = upload_and_restore(client)
+    doc_id, rows = doc["id"], doc["record"]["rows"]
+    client.post(f"/api/documents/{doc_id}/audit")
+    res = client.put(f"/api/documents/{doc_id}/rows", json={"rows": rows, "khasra_total": None, "editor": "A"})
+    assert res.status_code == 200 and res.json()["audit"] is None
+    llm.gate.set()
+    import time
+
+    time.sleep(0.5)  # let the background review finish
+    doc = client.get(f"/api/documents/{doc_id}").json()
+    assert doc["status"] == "restored" and doc["audit"] is None
+    actions = [e["action"] for e in client.get(f"/api/documents/{doc_id}/audit-log").json()]
+    assert "llm_review" not in actions
