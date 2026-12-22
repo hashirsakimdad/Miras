@@ -66,7 +66,7 @@ class WidthOCR:
 
     name = "fake"
 
-    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+    def read(self, cell_gray: np.ndarray, kind: str = "text") -> tuple[str, float]:
         width = cell_gray.shape[1] + 6  # TableExtractor insets cells by 3 px per side
         best = min(COLUMN_TEXT, key=lambda w: abs(w - width))
         return COLUMN_TEXT[best], 0.97

@@ -573,3 +573,26 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
    the Intake queue already retries them.
 - Tests: +6 (batching, khewat not split, partial failure, lazy load, low memory, no per-batch retry). Full suite
   192 passed; ruff, ESLint, tsc and `next build` clean. Retest GIF: `Downloads\miras_app_retest_after_fixes.gif`.
+
+### 2026-12-22 (later): open issues worked on
+
+1. **Number cells now decode to number shapes** (`ml_pipeline/ocr/constrained.py`). Khewat, khatooni and khasra
+   cells can only read as `245`, `245/1`; area parts as `12`; shares as `a/b` (words around it kept) or `1`. A CTC
+   search finds the most likely reading of that shape; the model's probabilities are not changed, so a forced
+   letter keeps its low score and the cell still goes to the clerk. Only used when the plain reading has a digit:
+   a word share (ثلث) or a ditto mark is never turned into a number.
+   - Real handwritten digit strings (CVL test split, 599 lines): CER 10.4 % -> 10.2 %, exact 52.9 % -> 53.1 %.
+   - Synthetic printed register pages (5 pages, app chain): share exact 4.6 % -> 9.2 %, CER 0.71 -> 0.54;
+     khewat/khatooni unchanged. Those errors are printed digits read as other digits (355 -> 304): the real-only
+     model never saw printed Urdu digits. Not fixable without real printed-digit data; real registers are
+     handwritten, so this mainly affects the synthetic demo page. Every such cell is still flagged.
+   - Cost: ~1 s per page (76 shaped cells on the demo page).
+2. **Audit no longer waits for the LLM.** `/audit` returns the arithmetic audit at once (llm_notes says the review
+   is running); the LLM review runs in the background and its notes and terminology are added when done, with an
+   `llm_review` audit-log entry. Dropped if the rows were edited, re-audited or signed off meanwhile. A per-document
+   lock keeps it (and restore, rows, audit, signoff) from saving over each other.
+3. **Runner counts:** `real_page_run` now reports `low_confidence_fields` and `flagged_fields` beside `amber_fields`.
+   Demo page: 1 amber, 61 flagged; synthetic register_0000: 0 amber, 78 flagged. Pixel lock held (0 changed).
+4. **Real pages:** no replies yet (checked Gmail); the 3 follow-up drafts are still unsent.
+- Tests: +6 (4 decoder, 2 background review). 197 passed; `test_training_smoke_run` failed once under full-suite
+  load and passes on its own (timing). Ruff clean.

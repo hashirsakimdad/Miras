@@ -46,10 +46,15 @@ TALL_LINE = 1.7  # a run this many single lines tall holds touching lines
 MAX_UNDERLINE_PX = 5  # thicker horizontal ink is a blot, not the line a patwari draws under a name
 
 
+# The shape of what is written in each field, for the OCR's decoder: a khewat number cannot read as letters, and
+# a share's slash cannot read as a "1" (1/32 -> 1132). The grid layout's area cell holds the whole "2-5-0".
+FIELD_KIND: dict[str, str] = {"khewat_no": "number", "khatooni_no": "number", "share_fraction": "share"}
+
+
 class OCREngine(Protocol):
     name: str
 
-    def read(self, cell_gray: np.ndarray) -> tuple[str, float]: ...
+    def read(self, cell_gray: np.ndarray, kind: str = "text") -> tuple[str, float]: ...
 
 
 class NullOCREngine:
@@ -57,7 +62,7 @@ class NullOCREngine:
 
     name = "none"
 
-    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+    def read(self, cell_gray: np.ndarray, kind: str = "text") -> tuple[str, float]:
         return "", 0.0
 
 
@@ -69,7 +74,7 @@ class PaddleOCREngine:
 
         self._ocr = PaddleOCR(lang=lang, use_angle_cls=False, show_log=False)
 
-    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+    def read(self, cell_gray: np.ndarray, kind: str = "text") -> tuple[str, float]:
         image = cv2.cvtColor(cell_gray, cv2.COLOR_GRAY2BGR)
         result = self._ocr.ocr(image, cls=False)
         lines = [line for page in (result or []) for line in (page or [])]
@@ -95,11 +100,13 @@ class CRNNEngine:
 
         self._rec = CRNNRecognizer(weights, device=device)
 
-    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+    def read(self, cell_gray: np.ndarray, kind: str = "text") -> tuple[str, float]:
+        """``kind``: the field's shape (see ``FIELD_KIND``); number fields decode only to numbers."""
         # Cells are cut tight to the ink; the recogniser was trained on lines with paper around the writing, and on
         # synthetic register pages a clean "356" cut tight read as "85". A white margin fixes that.
         pad = CRNN_MARGIN_PX
-        return self._rec.read(cv2.copyMakeBorder(cell_gray, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255))
+        padded = cv2.copyMakeBorder(cell_gray, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+        return self._rec.read(padded, kind)
 
 
 def make_ocr_engine(kind: str = "auto", crnn_weights: Path | None = None, device: str = "cpu") -> OCREngine:
@@ -704,7 +711,9 @@ class TableExtractor:
                 return True
         return False
 
-    def _read_cell(self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray, box: CellBox) -> CellReading:
+    def _read_cell(
+        self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray, box: CellBox, kind: str = "text"
+    ) -> CellReading:
         y0, y1, x0, x1 = box.y, box.y + box.h, box.x, box.x + box.w
         crop = restored[y0:y1, x0:x1]
         touches = int(mask[y0:y1, x0:x1].sum()) >= MIN_DAMAGE_PX
@@ -712,7 +721,7 @@ class TableExtractor:
         blank = float((crop == 0).mean()) < MIN_INK_RATIO and not touches
         if blank or lost:
             return CellReading("", 1.0 if blank else 0.0, blank, touches, lost)
-        text, conf = self.engine.read(crop)
+        text, conf = self.engine.read(crop, kind)
         return CellReading(text.strip(), conf, False, touches, lost)
 
     def extract(self, restored: np.ndarray, mask: np.ndarray, unrestored: np.ndarray) -> JamabandiRecord:
@@ -746,7 +755,7 @@ class TableExtractor:
                     w=max(1, right - left - 2 * CELL_INSET_PX),
                     h=max(1, bottom - top - 2 * CELL_INSET_PX),
                 )
-                cell = self._read_cell(restored, mask, unrestored, box)
+                cell = self._read_cell(restored, mask, unrestored, box, FIELD_KIND.get(field, "text"))
                 any_content |= self._fill(row, field, box, cell, raw_text)
             if any_content:
                 if self.row_parser is not None:
@@ -840,8 +849,8 @@ class TableExtractor:
                 x=x0, y=y0, w=max(1, min(ww - x0, round(box.w * f))), h=max(1, min(hh - y0, round(box.h * f)))
             )
 
-        def read(box: CellBox) -> CellReading:
-            return self._read_cell(page, mask, unrestored, full(box))
+        def read(box: CellBox, kind: str = "text") -> CellReading:
+            return self._read_cell(page, mask, unrestored, full(box), kind)
 
         def entries(band: Band | None) -> list[CellBox]:
             if band is None:
@@ -880,7 +889,7 @@ class TableExtractor:
         # the khatooni column is a sliver, and taking it as a new number would end the carry-down early.
         min_h = 0.25 * float(np.median([b.h for b in line_boxes]))
         carried = {
-            field: [(box, read(box)) for box in entries(band) if box.h >= min_h]
+            field: [(box, read(box, "number")) for box in entries(band) if box.h >= min_h]
             for field, band in (("khewat_no", work_layout.khewat), ("khatooni_no", work_layout.khatooni))
         }
         sx0, sx1 = work_layout.share[0] + CELL_INSET_PX, work_layout.share[1] - CELL_INSET_PX
@@ -904,7 +913,7 @@ class TableExtractor:
                 if len(inked) > 1 and max(inked)[0] > 0:
                     _, a, b = max(inked)
                     share_box = CellBox(x=a, y=owner_box.y, w=b - a, h=owner_box.h)
-                share_cell = read(share_box)
+                share_cell = read(share_box, "share")
                 self._fill(row, "share_fraction", full(share_box), share_cell, raw_text)
                 # Real share columns hold more than the fraction (sub-shares, marks). What does not read as a share
                 # stays on the row for the clerk to check, instead of the whole page being thrown away.
@@ -949,7 +958,7 @@ class TableExtractor:
         work: np.ndarray,
         body: int,
         layout: RegisterColumns,
-        read: Callable[[CellBox], CellReading],
+        read: Callable[[CellBox, str], CellReading],
         full: Callable[[CellBox], CellBox],
         khewats: list[tuple[CellBox, CellReading]],
     ) -> list[KhasraLine]:
@@ -1011,9 +1020,9 @@ class TableExtractor:
             line = KhasraLine(line_id=f"k{len(lines):03d}", is_total=is_total)
             if kx1 > kx0:
                 box = tight(kx0, kx1, a - max(2, h // 8), b + max(2, h // 8))  # its digits can be a little taller
-                self._fill_khasra(line, "khasra_no", full(box), [read(box)])
+                self._fill_khasra(line, "khasra_no", full(box), [read(box, "number")])
             area_boxes = [tight(x0, x1, a, b) for x0, x1 in parts]
-            area_cells = [read(bx) for bx in area_boxes]
+            area_cells = [read(bx, "area_part") for bx in area_boxes]
             union = CellBox(x=parts[-1][0], y=y, w=parts[0][1] - parts[-1][0], h=h)
             if not self._fill_khasra(line, "area", full(union), area_cells) and not line.khasra_no:
                 continue  # nothing written on this line

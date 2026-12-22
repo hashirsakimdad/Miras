@@ -95,7 +95,12 @@ def run(image_dir: Path, out_dir: Path, limit: int | None) -> list[dict]:
                 "locked_tiles": len(doc["locked_tiles"]),
                 "model_used": doc["model_used"],
                 "rows": len(rows),
+                # Amber = restored by the model; flagged = everything the clerk must check (restored or OCR-unsure).
                 "amber_fields": sum(len(x["reconstructed_flags"]) for x in rows),
+                "low_confidence_fields": sum(len(x["low_confidence_fields"]) for x in rows),
+                "flagged_fields": sum(
+                    len(set(x["reconstructed_flags"]) | set(x["low_confidence_fields"])) for x in rows
+                ),
                 "illegible_fields": sum(len(x["illegible_fields"]) for x in rows),
                 "audit_status": audit_status,
                 "pixels_changed_outside_mask": changed_outside_mask,

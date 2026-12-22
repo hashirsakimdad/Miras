@@ -205,7 +205,7 @@ class RegisterOCR:
 
     name = "fake"
 
-    def read(self, cell_gray: np.ndarray) -> tuple[str, float]:
+    def read(self, cell_gray: np.ndarray, kind: str = "text") -> tuple[str, float]:
         w = cell_gray.shape[1] + 6
         if abs(w - 60) < 6:
             n, _ = cv2.connectedComponents((cell_gray < 128).astype(np.uint8))
