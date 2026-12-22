@@ -310,8 +310,15 @@ def _doc_lock(doc_id: str) -> asyncio.Lock:
 async def _llm_review(storage: Storage, doc_id: str, record: JamabandiRecord, audited_at, llm) -> None:  # noqa: ANN001
     """Run the LLM review and attach its notes to the audit it was started for, if that audit still stands
     (rows edited, re-audited or signed off in the meantime: the review is about an old page and is dropped)."""
+
+    def still_wanted() -> bool:  # runs in the worker thread before each LLM call
+        doc = storage.get_document(doc_id)
+        if doc is None or doc.status != "audited" or doc.audit is None:
+            return False
+        return doc.audit.audited_at == audited_at
+
     try:
-        full = await asyncio.to_thread(audit_record, record, llm)
+        full = await asyncio.to_thread(audit_record, record, llm, still_wanted)
     except Exception:
         log.exception("Background LLM review failed for %s", doc_id)
         full = None

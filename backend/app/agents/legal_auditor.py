@@ -13,10 +13,13 @@ Graph: ``arithmetic -> terminology -> llm_review`` (the last node only when an L
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import logging
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol, TypedDict
@@ -30,8 +33,8 @@ from backend.app.schemas.document import AuditCheck, AuditReport, JamabandiRecor
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You are a revenue-record auditor for Pakistani land records (Jamabandi / Register Haqdaran Zameen).
-You review rows that were already checked by deterministic arithmetic. You MUST NOT recompute, override or
-contradict those arithmetic results, and you MUST NOT invent, correct or guess names, numbers or shares.
+You get each row's owner_details. Shares, areas and numbers are checked by deterministic arithmetic elsewhere:
+do not comment on them, and you MUST NOT invent, correct or guess names, numbers or shares.
 How to read owner_details: "<owner name> ولد|بنت|زوجہ|بیوہ <father or husband> قوم <caste> سکنہ <village>".
 Only the words before ولد/بنت/زوجہ/بیوہ name the owner. Brothers, sisters, or a widow and her children share the
 same father's or husband's name: that is normal and never a finding.
@@ -272,42 +275,77 @@ class AuditState(TypedDict, total=False):
     llm_used: bool
 
 
+def _reviewable(row: JamabandiRow) -> bool:
+    """The review is about the owner text; a row with none (blank, or left for manual entry) has nothing to read."""
+    return not revenue_math.is_missing(row.owner_details)
+
+
 def _row_payload(rows: list[JamabandiRow]) -> list[dict[str, Any]]:
-    return [
-        {
-            "row_id": r.row_id,
-            "khewat_no": r.khewat_no,
-            "khatooni_no": r.khatooni_no,
-            "owner_details": r.owner_details,
-            "share_fraction": r.share_fraction,
-            "land_area": revenue_math.format_area(r.land_area),
-        }
-        for r in rows
-    ]
+    """Only what the review reads: the owner text. Numbers, shares and areas are checked in code, and sending them
+    (with the arithmetic results) made up ~40 % of each prompt, which a CPU spends seconds reading."""
+    return [{"row_id": r.row_id, "owner_details": r.owner_details} for r in rows]
 
 
-REVIEW_BATCH_ROWS = 8  # rows per LLM review prompt: well inside a 4,096-token window with the system prompt
+# Characters of row payload per LLM call. With owner text only, about 1,600 tokens: a 43-row page fits in two
+# calls, and the system prompt (~340 tokens) + payload + reply (max 1,024) stay inside the 4,096-token window.
+REVIEW_BATCH_CHARS = 2400
 
 
-def _row_batches(rows: list[JamabandiRow], size: int = REVIEW_BATCH_ROWS) -> list[list[JamabandiRow]]:
-    """Consecutive rows in groups of ``size``, never splitting one khewat across two groups when it fits in one."""
+def _payload_chars(row: JamabandiRow) -> int:
+    return len(row.row_id) + len(row.owner_details) + 40  # JSON keys and quotes
+
+
+def _row_batches(rows: list[JamabandiRow], budget: int = REVIEW_BATCH_CHARS) -> list[list[JamabandiRow]]:
+    """Consecutive rows in as few groups as fit ``budget``; a group ends at a khewat boundary when it can, so
+    co-owners (who often share a father's name, which is normal) are read together."""
     batches: list[list[JamabandiRow]] = []
     current: list[JamabandiRow] = []
+    used = 0
+    last_break = 0  # index in ``current`` where the current khewat started
     for row in rows:
-        same_khewat = bool(current) and current[-1].khewat_no == row.khewat_no
-        if len(current) >= size and not same_khewat:
-            batches.append(current)
-            current = []
-        elif len(current) >= 2 * size:  # one huge khewat: split it anyway
-            batches.append(current)
-            current = []
+        if current and current[-1].khewat_no != row.khewat_no:
+            last_break = len(current)
+        size = _payload_chars(row)
+        if current and used + size > budget:
+            if 0 < last_break < len(current):  # move the unfinished khewat to the next group
+                batches.append(current[:last_break])
+                current = current[last_break:]
+            else:
+                batches.append(current)
+                current = []
+            used = sum(_payload_chars(r) for r in current)
+            last_break = 0
         current.append(row)
+        used += size
     if current:
         batches.append(current)
     return batches
 
 
-def build_auditor_graph(llm: LLMClient | None = None):
+# Replies already given, by prompt: sign-off re-runs the audit on the same rows, and with temperature 0 the
+# model would only say the same thing again, minutes later on a CPU.
+_REPLY_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_REPLY_CACHE_SIZE = 256
+_REPLY_CACHE_LOCK = threading.Lock()
+
+
+def _cached_reply(llm: LLMClient, system: str, user: str) -> dict[str, Any]:
+    key = hashlib.sha256(f"{type(llm).__name__}\0{getattr(llm, 'model', '')}\0{system}\0{user}".encode()).hexdigest()
+    with _REPLY_CACHE_LOCK:
+        if key in _REPLY_CACHE:
+            _REPLY_CACHE.move_to_end(key)
+            return copy.deepcopy(_REPLY_CACHE[key])
+    reply = llm.complete_json(system, user)
+    with _REPLY_CACHE_LOCK:
+        _REPLY_CACHE[key] = copy.deepcopy(reply)
+        while len(_REPLY_CACHE) > _REPLY_CACHE_SIZE:
+            _REPLY_CACHE.popitem(last=False)
+    return reply
+
+
+def build_auditor_graph(llm: LLMClient | None = None, keep_going: Callable[[], bool] | None = None):
+    """``keep_going``: asked before each LLM call; ``False`` stops the review (the page changed meanwhile)."""
+
     def arithmetic(state: AuditState) -> AuditState:
         record = state["record"]
         return {
@@ -320,22 +358,18 @@ def build_auditor_graph(llm: LLMClient | None = None):
 
     def llm_review(state: AuditState) -> AuditState:
         assert llm is not None
-        rows, checks = state["rows"], state["checks"]
+        rows = state["rows"]
         replies: list[dict[str, Any]] = []
         last_error = ""
-        # A whole page in one prompt overflowed the 2,048-token window (2,585 tokens for 18 rows), so every
-        # full-page review failed. Review a few rows at a time, each with only the checks that concern them.
-        for batch in _row_batches(rows):
-            ids = {r.row_id for r in batch}
-            khewats = {r.khewat_no for r in batch}
-            relevant = [
-                c.model_dump()
-                for c in checks
-                if c.status != "pass" and (ids & set(c.row_ids) or c.khewat_no in khewats or not c.row_ids)
-            ]
-            user = json.dumps({"rows": _row_payload(batch), "arithmetic_checks": relevant}, ensure_ascii=False)
+        reviewable = [r for r in rows if _reviewable(r)]
+        if not reviewable:
+            return {"llm_notes": None, "llm_used": False}  # no owner text to read
+        for batch in _row_batches(reviewable):
+            if keep_going is not None and not keep_going():
+                return {"llm_notes": "LLM review stopped: the page changed.", "llm_used": False}
+            user = json.dumps({"rows": _row_payload(batch)}, ensure_ascii=False)
             try:
-                replies.append(llm.complete_json(SYSTEM_PROMPT, user))
+                replies.append(_cached_reply(llm, SYSTEM_PROMPT, user))
             except Exception as exc:  # low memory, bad JSON, timeout: the deterministic audit still stands
                 log.warning("LLM review failed: %s", exc)
                 last_error = type(exc).__name__
@@ -391,8 +425,10 @@ def build_auditor_graph(llm: LLMClient | None = None):
     return graph.compile()
 
 
-def audit_record(record: JamabandiRecord, llm: LLMClient | None = None) -> AuditReport:
-    state = build_auditor_graph(llm).invoke({"record": record, "llm_notes": None, "llm_used": False})
+def audit_record(
+    record: JamabandiRecord, llm: LLMClient | None = None, keep_going: Callable[[], bool] | None = None
+) -> AuditReport:
+    state = build_auditor_graph(llm, keep_going).invoke({"record": record, "llm_notes": None, "llm_used": False})
     checks = state["checks"]
     return AuditReport(
         status=revenue_math.overall_status(checks),  # type: ignore[arg-type]

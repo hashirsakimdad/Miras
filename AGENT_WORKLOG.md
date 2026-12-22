@@ -596,3 +596,17 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 4. **Real pages:** no replies yet (checked Gmail); the 3 follow-up drafts are still unsent.
 - Tests: +6 (4 decoder, 2 background review). 197 passed; `test_training_smoke_run` failed once under full-suite
   load and passes on its own (timing). Ruff clean.
+
+### 2026-12-23: LLM audit review made faster
+
+- The review read every row's numbers, shares, areas and the arithmetic results (~40 % of each prompt), in
+  batches of 8 rows: the 18-row demo page took 3 calls and 219 s on CPU (2026-12-22). Now:
+  1. Only `row_id` + owner text is sent (the review is about the owner text; numbers are checked in code).
+  2. Rows with no owner text (blank or left for manual entry) are not sent; a page with none makes no call.
+  3. Batches are sized by text (2,400 chars, ~1,600 tokens), as few as fit, ending at a khewat boundary.
+  4. Replies are cached by prompt (temperature 0): sign-off's re-audit of unchanged rows costs nothing.
+  5. A background review stops before its next call when the page was edited, re-audited or signed off.
+- Prompt tokens (Qwen tokenizer, system prompt included): demo page 3 calls / 3,019 -> 1 call / 961;
+  synthetic register_0000 3 / 3,439 -> 1 / 1,030; torn shajra page 6 / 7,938 -> 1 / 689 (36 of 43 rows had no
+  owner text). Wall time not measured: only ~1.3 GB RAM free (model needs ~2.9 GB); re-time with Chrome closed.
+- Tests: +4 (owner-only payload, no-owner rows skipped, cache, stop). 201 passed; ruff clean.
