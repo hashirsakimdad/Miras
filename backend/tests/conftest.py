@@ -72,6 +72,14 @@ class WidthOCR:
         return COLUMN_TEXT[best], 0.97
 
 
+@pytest.fixture(autouse=True)
+def _fresh_llm_reply_cache() -> None:
+    """The audit's LLM reply cache lives for the process; a reply cached by one test must not answer another."""
+    from backend.app.agents import legal_auditor
+
+    legal_auditor._REPLY_CACHE.clear()
+
+
 @pytest.fixture
 def page() -> np.ndarray:
     return make_page()

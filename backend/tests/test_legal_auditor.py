@@ -30,13 +30,6 @@ def record(shares: tuple[str, str] = ("1/2", "1/2")) -> JamabandiRecord:
     return JamabandiRecord(rows=rows, khasra_total=LandArea(kanal=4))
 
 
-@pytest.fixture(autouse=True)
-def _fresh_reply_cache() -> None:
-    from backend.app.agents import legal_auditor
-
-    legal_auditor._REPLY_CACHE.clear()
-
-
 class FakeLLM:
     def __init__(self, reply: dict[str, Any] | Exception) -> None:
         self.reply = reply
