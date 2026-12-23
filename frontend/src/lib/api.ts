@@ -221,6 +221,12 @@ function mathErrorsOf(doc: ApiDoc): Map<string, string> {
       for (const lineId of check.row_ids) for (const key of keys) out.set(`${lineId}:${key}`, check.message);
       continue;
     }
+    // On a register the areas are on the khasra lines (ids k000, k001...), so that is where a wrong total shows.
+    const lineIds = new Set((doc.record?.khasra_lines ?? []).map((line) => line.line_id));
+    if (check.name === "khasra_total" && check.row_ids.some((id) => lineIds.has(id))) {
+      for (const lineId of check.row_ids) if (!out.has(`${lineId}:area`)) out.set(`${lineId}:area`, check.message);
+      continue;
+    }
     const column: RowColumn | null = check.name.startsWith("share")
       ? "share"
       : check.name === "khasra_total" || check.name === "unit_bounds"
@@ -291,9 +297,11 @@ function toPage(doc: ApiDoc, scanSha256 = ""): Page {
   const shareChecks = doc.audit?.checks.filter((c) => c.name === "share_sum") ?? [];
   const shareOk = shareChecks.length > 0 && shareChecks.every((c) => c.status === "pass");
   const shareTotal = rows.reduce((sum, r) => sum + (r.share_value ?? 0), 0);
+  // Same areas as the server's khasra_total check: the khasra lines when the page has them, else the owner rows.
+  const plots = (doc.record?.khasra_lines ?? []).filter((line) => !line.is_total).map((line) => line.area);
   const area = normalizeArea(
-    rows.reduce(
-      (acc, r) => ({ kanal: acc.kanal + r.land_area.kanal, marla: acc.marla + r.land_area.marla, sarsahi: acc.sarsahi + r.land_area.sarsahi }),
+    (plots.length ? plots : rows.map((r) => r.land_area)).reduce(
+      (acc, a) => ({ kanal: acc.kanal + a.kanal, marla: acc.marla + a.marla, sarsahi: acc.sarsahi + a.sarsahi }),
       { kanal: 0, marla: 0, sarsahi: 0 },
     ),
   );

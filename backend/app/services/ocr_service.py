@@ -36,6 +36,8 @@ STRAIGHTEN_MIN_SLANT = 0.003  # tilt (about 0.2 degrees) above which a register 
 CELL_INSET_PX = 3
 MIN_INK_RATIO = 0.004  # below this a cell is treated as blank
 MIN_DAMAGE_PX = 12  # ignore single-pixel slivers from the mask margin
+# Damage at least this part of a written number's height, both ways, can hide a (one-digit) number.
+LOST_NUMBER_MIN = 0.5
 CRNN_MARGIN_PX = 8  # white paper put around a cell before the CRNN reads it
 REGISTER_OWNER_PX = 240  # owner column width on the pages the register limits were tuned on
 REGISTER_SHRINK_ABOVE = 1.4  # pages this much larger are laid out shrunk to that size
@@ -668,6 +670,38 @@ def match_register_columns(xs: list[int]) -> RegisterColumns | None:
     )
 
 
+def _lost_number_boxes(
+    mask: np.ndarray, band: Band, body: int, scale: float, written: list[CellBox], line_h: float
+) -> list[CellBox]:
+    """Places in a number column (khewat, khatooni) where damage is large enough to have taken a whole number away.
+
+    ``mask`` is the full page's; everything else is in layout pixels (full page / ``scale``). Damage on or right beside
+    a number that is still written is that number's own (its cell is flagged as rebuilt), not a lost one.
+    """
+    x0, x1 = round((band[0] + CELL_INSET_PX) * scale), round((band[1] - CELL_INSET_PX) * scale)
+    top = round(body * scale)
+    if x1 <= x0 or top >= mask.shape[0]:
+        return []
+    num_h = float(np.median([b.h for b in written])) if written else line_h
+    need = max(1.0, LOST_NUMBER_MIN * num_h * scale)
+    damaged = (mask[top:, x0:x1] > 0).sum(axis=1) >= need
+    for b in written:
+        a, z = (b.y - body - num_h / 2) * scale, (b.y + b.h - body + num_h / 2) * scale
+        damaged[max(0, round(a)) : max(0, round(z))] = False
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], damaged.astype(np.int8), [0]))))
+    return [
+        # One number tall, at the top of the damage: a long tear counts from where it starts, not from its middle.
+        CellBox(
+            x=band[0] + CELL_INSET_PX,
+            y=body + round(a / scale),
+            w=max(1, band[1] - band[0] - 2 * CELL_INSET_PX),
+            h=max(1, round(min((z - a) / scale, num_h))),
+        )
+        for a, z in zip(edges[::2], edges[1::2], strict=True)
+        if z - a >= need
+    ]
+
+
 @dataclass
 class CellReading:
     text: str
@@ -892,6 +926,17 @@ class TableExtractor:
             field: [(box, read(box, "number")) for box in entries(band) if box.h >= min_h]
             for field, band in (("khewat_no", work_layout.khewat), ("khatooni_no", work_layout.khatooni))
         }
+        # A tear can take a holding's number away whole. The owners beside and below it must not silently get the
+        # number of the holding above: the lost number is an illegible entry of its own (Core Rule 3).
+        line_h = float(np.median([b.h for b in line_boxes]))
+        for field, band in (("khewat_no", work_layout.khewat), ("khatooni_no", work_layout.khatooni)):
+            if band is not None:
+                found = carried[field]
+                found += [
+                    (box, CellReading("", 0.0, False, True, True))
+                    for box in _lost_number_boxes(mask, band, body, f, [b for b, c in found if not c.blank], line_h)
+                ]
+                found.sort(key=lambda entry: entry[0].y + entry[0].h // 2)
         sx0, sx1 = work_layout.share[0] + CELL_INSET_PX, work_layout.share[1] - CELL_INSET_PX
         # The share is written in one of the narrow share columns; reading all of them as one cell read the rules
         # between them too. Each owner's share is read from the column with the most ink beside the owner.

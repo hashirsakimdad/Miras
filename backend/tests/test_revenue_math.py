@@ -121,6 +121,18 @@ def test_khasra_lines_sum_to_the_written_total() -> None:
     assert bad.status == "fail" and "short by 0K-1M-0S" in bad.message and bad.row_ids == ["k0", "k1", "k2"]
 
 
+def test_entered_khasra_total_is_checked_against_the_khasra_lines() -> None:
+    # A register's areas are on its khasra lines; its owner rows have none. The written total is not added again.
+    lines = [khasra("k0", 3, 15), khasra("k1", 2, 10), khasra("k2", 6, 5, total=True)]
+    owners = [row("a"), row("b")]
+    assert rm.check_khasra_total(owners, LandArea(kanal=6, marla=5), lines).status == "pass"
+    bad = rm.check_khasra_total(owners, LandArea(kanal=7), lines)
+    assert bad.status == "fail" and bad.row_ids == ["k0", "k1"] and "short by 0K-15M-0S" in bad.message
+    lines[1].illegible_fields = ["area"]
+    waiting = rm.check_khasra_total(owners, LandArea(kanal=6, marla=5), lines)
+    assert waiting.status == "incomplete" and waiting.row_ids == ["k1"]
+
+
 def test_khasra_totals_per_holding_and_section() -> None:
     lines = [
         khasra("k0", 1, 0),

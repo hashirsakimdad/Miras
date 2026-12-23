@@ -101,14 +101,27 @@ def check_unit_bounds(rows: list[JamabandiRow]) -> AuditCheck:
     )
 
 
-def check_khasra_total(rows: list[JamabandiRow], total: LandArea | None) -> AuditCheck:
+def check_khasra_total(
+    rows: list[JamabandiRow], total: LandArea | None, lines: list[KhasraLine] | None = None
+) -> AuditCheck:
+    """The page's areas must add up to the total the clerk entered.
+
+    A register writes areas on its khasra lines, not on owner rows: when the page has such lines, they are what is
+    added up (without the written totals among them). Otherwise the owner rows' areas are.
+    """
     if total is None:
         return AuditCheck(
             name="khasra_total",
             status="incomplete",
             message="No total Khasra area entered; sub-plot sum cannot be verified.",
         )
-    missing = [r.row_id for r in rows if "land_area" in r.illegible_fields and "land_area" not in r.verified_fields]
+    plots = [ln for ln in lines or [] if not ln.is_total]
+    if plots:
+        ids, areas = [ln.line_id for ln in plots], [ln.area for ln in plots]
+        missing = [ln.line_id for ln in plots if _unread_area(ln)]
+    else:
+        ids, areas = [r.row_id for r in rows], [r.land_area for r in rows]
+        missing = [r.row_id for r in rows if "land_area" in r.illegible_fields and "land_area" not in r.verified_fields]
     if missing:
         return AuditCheck(
             name="khasra_total",
@@ -116,7 +129,7 @@ def check_khasra_total(rows: list[JamabandiRow], total: LandArea | None) -> Audi
             row_ids=missing,
             message="Some land areas are illegible and still need manual entry.",
         )
-    got = sum(to_sarsahi(r.land_area) for r in rows)
+    got = sum(to_sarsahi(a) for a in areas)
     want = to_sarsahi(total)
     if abs(got - want) <= AREA_TOLERANCE_SARSAHI:
         return AuditCheck(
@@ -126,7 +139,7 @@ def check_khasra_total(rows: list[JamabandiRow], total: LandArea | None) -> Audi
     return AuditCheck(
         name="khasra_total",
         status="fail",
-        row_ids=[r.row_id for r in rows],
+        row_ids=ids,
         message=f"Sub-plots sum to {format_area(from_sarsahi(got))} but the Khasra total is "
         f"{format_area(total)} ({'over' if got > want else 'short'} by {format_area(diff)}).",
     )
@@ -395,7 +408,7 @@ def run_all_checks(
         check_unit_bounds(rows),
         check_share_values(rows),
         *check_share_sums(rows),
-        check_khasra_total(rows, khasra_total),
+        check_khasra_total(rows, khasra_total, khasra_lines),
         *check_khasra_lines(khasra_lines or [])[0],
     ]
 
