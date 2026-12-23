@@ -53,6 +53,17 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
 
 ## Log
 
+### 2026-12-23 — DevOps (Claude Code) — Docker stack completed
+- **Status:** Done in CI; not yet run on the owner's PC (8 GB RAM, under 5 GB free disk).
+- **Summary:** Ports published on 127.0.0.1 only (the API has no login); dashboard health check and non-root user;
+  `host.docker.internal` for a model server on the host; the image build fails if llama.cpp cannot be imported.
+  Next.js 15.1.3 -> 15.5.31 (critical remote code execution advisories). README has a Docker section.
+- **Files:** `docker-compose.yml`, `*/Dockerfile`, `.dockerignore`, `.env.example`, `.github/workflows/ci.yml`,
+  `frontend/package*.json`, `README.md`. Branch `devops/docker-hardening`.
+- **Tests / Verification:** CI builds both images, runs upload -> restore -> audit, then restarts the stack with a
+  stand-in `.gguf` and checks the documents are still there. Images: backend 2.94 GB, dashboard 325 MB.
+- **Follow-ups:** run once with the real weights from `checkpoints/`, which are not in CI.
+
 ### 2026-12-16 — Backend, OCR & Frontend (Claude Code) — Khasra numbers and areas read; khasra sums audited
 - **Status:** Done. Branch `feat/khasra-area` (on top of `feat/two-line-entries`).
 - **Summary:** The khasra and area columns were found but not read. Now each written line becomes a `KhasraLine`

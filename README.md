@@ -71,6 +71,8 @@ cd frontend && npm install && npm run dev             # dashboard on http://loca
 
 ### Or run everything with Docker
 
+Needs Docker Desktop running and about 6 GB of free disk space (the images take 3.3 GB, plus build cache).
+
 ```bash
 docker compose up --build -d      # first build downloads several hundred MB; later starts reuse it
 docker compose ps                 # both services should say "healthy"
