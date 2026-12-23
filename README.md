@@ -69,7 +69,22 @@ cd frontend && npm install && npm run dev             # dashboard on http://loca
 3. **Audit** — share sums and Kanal / Marla / Sarsahi totals are checked; failures point to the rows involved.
 4. **Sign-off & export** — the clerk signs; PDF / JSON export carries a SHA-256 hash and the audit log.
 
-Or run everything with `docker-compose up --build`.
+### Or run everything with Docker
+
+```bash
+docker compose up --build -d      # first build downloads several hundred MB; later starts reuse it
+docker compose ps                 # both services should say "healthy"
+docker compose logs -f backend    # shows which models were found
+docker compose down               # stop; documents stay in data/store
+```
+
+Dashboard: http://localhost:3000, API: http://localhost:8000/docs (reachable from this computer only: the API has no
+login).
+
+- Model files are read from `checkpoints/`; missing ones are skipped with a warning.
+- Settings are optional: copy `.env.example` to `.env`.
+- The fine-tuned LLM needs about 3 GB of free RAM inside Docker; with less, audits use the arithmetic checks only.
+  To leave it out of the image: `docker compose build --build-arg WITH_LLM=0`.
 
 ## Data policy
 

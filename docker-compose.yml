@@ -4,6 +4,7 @@
 # Trained models are not baked into the image: put them in ./checkpoints (pconv_unet_best.pth, ocr_crnn_best.pth,
 # miras-qwen2.5-3b-q4_k_m.gguf). Any that are missing are skipped with a warning; without the inpainting weights,
 # every damaged cell becomes [ILLEGIBLE — MANUAL ENTRY REQUIRED] instead of being rebuilt.
+# The API has no login, so both ports are published on this computer only (127.0.0.1), not on the network.
 # Documents and the audit log persist in ./data/store (or in Supabase when .env has its keys).
 
 services:
@@ -16,11 +17,14 @@ services:
         required: false
     environment:
       CORS_ORIGINS: '["http://localhost:3000"]'
+    extra_hosts:
+      # For LLM_PROVIDER=local: reach a model server on this computer with LLM_BASE_URL=http://host.docker.internal:PORT/v1
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./checkpoints:/app/checkpoints:ro
       - ./data/store:/app/data/store
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 15s
@@ -36,8 +40,14 @@ services:
         # Read by the clerk's browser, so it is the address the browser can reach, not the container name.
         NEXT_PUBLIC_API_URL: http://localhost:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
     restart: unless-stopped
