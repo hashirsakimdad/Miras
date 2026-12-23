@@ -12,7 +12,8 @@ RUN pip install --no-cache-dir torch torchvision --index-url https://download.py
 ARG WITH_LLM=1
 RUN if [ "$WITH_LLM" = "1" ]; then \
       pip install --no-cache-dir "llama-cpp-python>=0.3" \
-        --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu; \
+        --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
+      && python -c "import llama_cpp"; \
     fi
 COPY pyproject.toml ./
 COPY ml_pipeline ml_pipeline

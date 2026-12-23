@@ -5,3 +5,5 @@ checkpoints/
 frontend/.next/
 .git/
 .env
+.env.*
+.playwright-mcp/
