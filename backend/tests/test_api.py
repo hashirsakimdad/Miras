@@ -144,7 +144,8 @@ def test_khasra_lines_keep_server_flags_and_block_signoff(client: TestClient) ->
     rows = doc["record"]["rows"]
     rows[1]["owner_details"] = "بشیر ولد علی"
     rows[1]["verified_fields"] = ["owner_details"]
-    body = {"rows": rows, "khasra_total": {"kanal": 9, "marla": 0, "sarsahi": 0}, "editor": "Clerk A"}
+    # the entered total is checked against the khasra lines (4-10 + 5-0 once corrected), not the owner rows
+    body = {"rows": rows, "khasra_total": {"kanal": 9, "marla": 10, "sarsahi": 0}, "editor": "Clerk A"}
     doc = client.put(f"/api/documents/{doc_id}/rows", json=body).json()
     assert [ln["line_id"] for ln in doc["record"]["khasra_lines"]] == ["k000", "k001", "k002"]
 

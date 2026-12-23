@@ -624,3 +624,18 @@ Agent roles and live status are in [`AGENTS.md`](./AGENTS.md).
   synthetic register_0000 3 / 3,439 -> 1 / 1,030; torn shajra page 6 / 7,938 -> 1 / 689 (36 of 43 rows had no
   owner text). Wall time not measured: only ~1.3 GB RAM free (model needs ~2.9 GB); re-time with Chrome closed.
 - Tests: +4 (owner-only payload, no-owner rows skipped, cache, stop). 201 passed; ruff clean.
+
+### 2026-12-23: Torn holding numbers and the Khasra total check
+
+1. **A khewat/khatooni number lost in a tear is now `[ILLEGIBLE — MANUAL ENTRY REQUIRED]`.** Before, the number of the
+   holding above was carried down over it with no flag. Damage in the number column at least half a number tall and
+   wide, not on a number that is still written, counts as a lost number; the owners and khasra lines after it are
+   illegible until the next written number. Deliberately cautious: a tear where no number was written also asks.
+   Demo page: 5 owner rows and 3 khasra lines that silently said 29 are now flagged (4 of the rows truly lost their
+   number; the tear also reaches the row above them).
+2. **The entered Khasra total is checked against the khasra lines** when the page has them (written totals left out).
+   Before, only owner rows were added, which hold no area on a register, so a correct total failed. The dashboard's
+   area sum and red marking follow the same rule. `test_khasra_lines_keep_server_flags_and_block_signoff` had entered
+   a total that did not match its khasra lines; corrected.
+- Not fixed: on the demo page the OCR still reads khewat 26 as 29 with high confidence, so without a flag.
+- Tests: +4 (3 of them fail on the old code; the speck test guards against over-flagging).

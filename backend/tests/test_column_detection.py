@@ -261,6 +261,35 @@ def test_register_page_damaged_owner_is_flagged_not_guessed() -> None:
     assert rows[0].owner_details == "احمد ولد علی" and not rows[0].illegible_fields
 
 
+def _torn_register(x_from_right: int, top: int, bottom: int) -> list:
+    """``register_page`` with a hole in one number column: its ink is gone and nothing could be restored there."""
+    art = RestorationService(None).process(register_page())
+    xs = _reg_xs()
+    x0, x1 = xs[-x_from_right - 1] + 6, xs[-x_from_right] - 6
+    restored, mask, unrestored = art.restored.copy(), art.mask.copy(), art.unrestored.copy()
+    restored[top:bottom, x0:x1], mask[top:bottom, x0:x1], unrestored[top:bottom, x0:x1] = 255, 1, 1
+    return TableExtractor(RegisterOCR()).extract(restored, mask, unrestored).rows
+
+
+def test_torn_khewat_number_is_illegible_not_the_number_above() -> None:
+    rows = _torn_register(1, OWNER_Y[3] - 4, OWNER_Y[3] + 32)
+    assert [r.khewat_no for r in rows] == ["3", "3", "3", ILLEGIBLE, ILLEGIBLE]
+    for r in rows[3:]:
+        assert "khewat_no" in r.illegible_fields and "khewat_no" in r.reconstructed_flags
+    assert all("khewat_no" not in r.illegible_fields for r in rows[:3])
+
+
+def test_torn_khatooni_number_is_illegible_only_where_it_was() -> None:
+    rows = _torn_register(2, OWNER_Y[1] - 4, OWNER_Y[1] + 32)
+    assert [r.khatooni_no for r in rows] == ["12", ILLEGIBLE, "12", "12", "12"]
+    assert [r.khewat_no for r in rows] == ["3", "3", "3", "5", "5"]
+
+
+def test_small_speck_in_a_number_column_hides_no_number() -> None:
+    rows = _torn_register(1, OWNER_Y[2] + 4, OWNER_Y[2] + 8)
+    assert [r.khewat_no for r in rows] == ["3", "3", "3", "5", "5"]
+
+
 @pytest.mark.skipif(not REAL_PAGE.exists(), reason="real register crop is local only (data/ is not in git)")
 def test_real_2011_register_rows() -> None:
     from backend.app.services.ocr_service import NullOCREngine
